@@ -34,8 +34,9 @@ export const OverlayMenus: React.FC = () => {
   const settings = useGameStore((s) => s.settings);
   const updateSettings = useGameStore((s) => s.updateSettings);
   const requestTeleport = useGameStore((s) => s.requestTeleport);
+  const enqueueInventoryAction = useGameStore((s) => s.enqueueInventoryAction);
 
-  if (mode === 'playing') return null;
+  if (mode === 'playing' || mode === 'inventory') return null;
 
   const handleDeploy = () => {
     audioEngine.playUiClick();
@@ -64,7 +65,7 @@ export const OverlayMenus: React.FC = () => {
         <div className="overlay-title-content">
           <div className="overlay-kicker">
             <Crosshair size={13} />
-            <span>IRON ISLE // PHASE 2 COMBAT PROTOTYPE</span>
+            <span>IRON ISLE // PHASE 3 LOOT &amp; INVENTORY</span>
           </div>
 
           <h1 className="overlay-headline font-display">
@@ -121,10 +122,9 @@ export const OverlayMenus: React.FC = () => {
             <span><kbd>RMB / Q</kbd> Aim</span>
             <span><kbd>R</kbd> Reload</span>
             <span><kbd>1-3</kbd> Switch</span>
-            <span><kbd>E</kbd> Pickup</span>
-            <span><kbd>SHIFT</kbd> Sprint</span>
-            <span><kbd>CTRL / C</kbd> Crouch</span>
-            <span><kbd>SPACE</kbd> Jump</span>
+            <span><kbd>E</kbd> Loot</span>
+            <span><kbd>TAB / I</kbd> Inventory</span>
+            <span><kbd>4-9</kbd> Heal/Use</span>
             <span><kbd>ESC</kbd> Pause</span>
           </div>
         </div>
@@ -302,20 +302,30 @@ export const OverlayMenus: React.FC = () => {
               <button
                 type="button"
                 className="btn-tactical tactical-clip-sm pause-reset-btn"
-                onClick={() => handleTeleport(0, 34, 0)}
+                onClick={() => {
+                  audioEngine.playUiClick();
+                  setMode('inventory');
+                }}
               >
-                <RotateCcw size={14} />
-                <span>Reset Spawn</span>
+                Inventory [Tab]
               </button>
               <button
                 type="button"
                 className="btn-tactical tactical-clip-sm pause-reset-btn"
                 onClick={() => {
                   audioEngine.playUiClick();
-                  setMode('title');
+                  enqueueInventoryAction({ type: 'reroll_loot' });
                 }}
               >
-                Title Screen
+                Reseed Loot
+              </button>
+              <button
+                type="button"
+                className="btn-tactical tactical-clip-sm pause-reset-btn"
+                onClick={() => handleTeleport(0, 34, 0)}
+              >
+                <RotateCcw size={14} />
+                <span>Reset Spawn</span>
               </button>
             </div>
           </div>

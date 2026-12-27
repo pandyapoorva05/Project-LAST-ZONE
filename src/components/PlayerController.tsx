@@ -9,10 +9,22 @@ import {
   createOperativeRig,
   updateOperativeAnimation,
 } from '../game/characterModel';
+import { castCombatRay } from '../game/combatEngine';
 import {
-  castCombatRay,
-  createDroppedWeaponLoot,
-} from '../game/combatEngine';
+  EQUIPMENT_ITEMS,
+  EquippedGearState,
+  STACK_ITEMS,
+  StackItemId,
+  createDroppedAmmoItem,
+  createDroppedEquipmentItem,
+  createDroppedStackItem,
+  createDroppedWeaponItem,
+  generateMatchLoot,
+  getBackpackCapacity,
+  getBackpackUsed,
+  getLootDisplayInfo,
+  getMaxArmor,
+} from '../game/lootSystem';
 import {
   PhysicsState,
   getSectorInfo,
@@ -43,14 +55,6 @@ function dampAngle(current: number, target: number, lambda: number, dt: number):
   return current + diff * (1 - Math.exp(-lambda * dt));
 }
 
-const CATEGORY_LABELS: Record<string, string> = {
-  ar: 'ASSAULT',
-  smg: 'CLOSE-RANGE',
-  shotgun: 'SCATTER',
-  dmr: 'PRECISION',
-  pistol: 'SIDEARM',
-};
-
 export const PlayerController: React.FC = () => {
   const { camera, gl } = useThree();
   const world = useMemo(() => getWorldData(), []);
@@ -61,25 +65,21 @@ export const PlayerController: React.FC = () => {
     [selectedSkinId],
   );
 
-  // Build articulated operative character rig once
   const rigRef = useRef<CharacterRig | null>(null);
   if (!rigRef.current) {
     rigRef.current = createOperativeRig(skin);
   }
 
-  // Update colors dynamically whenever operative skin changes
   useEffect(() => {
     rigRef.current?.applySkin(skin);
   }, [skin]);
 
-  // Cleanup GPU resources on unmount
   useEffect(() => {
     return () => {
       rigRef.current?.dispose();
     };
   }, []);
 
-  // Spawn at main South road facing North across the Iron Bridge toward Aegis Base
   const startZ = 34;
   const startY = sampleGroundSupport(0, startZ, getWalkableHeight(0, startZ) + 0.5, world).height;
 
@@ -114,9 +114,10 @@ export const PlayerController: React.FC = () => {
     hudTimer: 0,
     fpsAccum: 0,
     fpsFrames: 0,
+    hurtFlash: 0,
   });
 
-  // High-frequency combat state (synced cleanly into Zustand)
+  // Authoritative combat & inventory state (zero duplication, synced cleanly to Zustand)
   const combatRef = useRef<{
     activeSlot: 0 | 1 | 2;
     slots: [WeaponSlotState | null, WeaponSlotState | null, WeaponSlotState | null];
@@ -142,7 +143,6 @@ export const PlayerController: React.FC = () => {
     shotsFired: number;
     shotsHit: number;
     muzzleFlashId: number;
-    nearbyLootId: string | null;
   }>({
     activeSlot: 0,
     slots: [
@@ -152,9 +152,9 @@ export const PlayerController: React.FC = () => {
     ],
     reserveAmmo: {
       '5.56mm': WEAPONS.k14_ar.defaultReserve,
-      '9mm': WEAPONS.mk9_smg.defaultReserve,
-      '7.62mm': WEAPONS.m24_dmr.defaultReserve,
-      '12ga': WEAPONS.s12_shotgun.defaultReserve,
+      '9mm': 0,
+      '7.62mm': 0,
+      '12ga': 0,
       '.45acp': WEAPONS.p45_pistol.defaultReserve,
     },
     fireCooldown: 0,
@@ -178,17 +178,39 @@ export const PlayerController: React.FC = () => {
     shotsFired: 0,
     shotsHit: 0,
     muzzleFlashId: 0,
-    nearbyLootId: null,
   });
 
-  // Reusable scratch vectors (zero per-frame GC)
+  const invRef = useRef<{
+    items: Record<StackItemId, number>;
+    equipment: EquippedGearState;
+    activeUse: null | {
+      itemId: StackItemId;
+      elapsed: number;
+      duration: number;
+    };
+  }>({
+    items: {
+      bandage: 2,
+      medkit: 1,
+      nano_injector: 0,
+      armor_plate: 1,
+      stamina_ration: 1,
+      recon_beacon: 0,
+    },
+    equipment: {
+      vest: 'vest_lv1',
+      helmet: 'helmet_lv1',
+      backpack: null,
+    },
+    activeUse: null,
+  });
+
   const tmpMuzzle = useMemo(() => new THREE.Vector3(), []);
   const tmpCamDir = useMemo(() => new THREE.Vector3(), []);
   const tmpRayDir = useMemo(() => new THREE.Vector3(), []);
   const tmpRight = useMemo(() => new THREE.Vector3(), []);
   const tmpUp = useMemo(() => new THREE.Vector3(), []);
 
-  // Keyboard & mouse state refs
   const keysRef = useRef<Set<string>>(new Set());
   const jumpQueuedRef = useRef(false);
   const crouchToggleRef = useRef(false);
@@ -202,11 +224,113 @@ export const PlayerController: React.FC = () => {
   const interactQueuedRef = useRef(false);
   const reloadQueuedRef = useRef(false);
 
+  const lockPointer = () => {
+    const dom = gl.domElement;
+    if (document.pointerLockElement !== dom) {
+      try {
+        const p = dom.requestPointerLock?.() as unknown as Promise<void> | undefined;
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } catch {
+        // Fallback drag camera remains available
+      }
+    }
+  };
+
+  const cancelActiveUse = (notifyReason?: string) => {
+    const inv = invRef.current;
+    if (!inv.activeUse) return;
+    const def = STACK_ITEMS[inv.activeUse.itemId];
+    inv.activeUse = null;
+    if (notifyReason) {
+      useGameStore.getState().pushNotification({
+        title: `${def.shortName} CANCELLED`,
+        detail: notifyReason,
+        rarity: 'standard',
+        kind: 'warn',
+      });
+    }
+  };
+
+  const startConsumableUse = (itemId: StackItemId) => {
+    const inv = invRef.current;
+    const store = useGameStore.getState();
+
+    // Prevent simultaneous healing/consumable actions
+    if (inv.activeUse) {
+      store.pushNotification({
+        title: 'ACTION IN PROGRESS',
+        detail: `Finish or cancel ${STACK_ITEMS[inv.activeUse.itemId].name} first`,
+        rarity: 'standard',
+        kind: 'warn',
+      });
+      return;
+    }
+
+    const count = inv.items[itemId] ?? 0;
+    if (count <= 0) {
+      store.pushNotification({
+        title: `NO ${STACK_ITEMS[itemId].shortName}`,
+        detail: 'Search buildings or supply caches',
+        rarity: 'standard',
+        kind: 'warn',
+      });
+      return;
+    }
+
+    const def = STACK_ITEMS[itemId];
+    const maxArm = getMaxArmor(inv.equipment);
+
+    // Avoid wasting medical/armor items when already full
+    if (itemId === 'medkit' || itemId === 'bandage') {
+      if (playerTelemetry.health >= playerTelemetry.maxHealth) {
+        store.pushNotification({
+          title: 'INTEGRITY FULL',
+          detail: 'No medical treatment needed',
+          rarity: 'standard',
+          kind: 'info',
+        });
+        return;
+      }
+    } else if (itemId === 'nano_injector') {
+      if (playerTelemetry.health >= playerTelemetry.maxHealth && camStateRef.current.stamina >= 99) {
+        store.pushNotification({
+          title: 'VITALS OPTIMAL',
+          detail: 'Health and stamina already full',
+          rarity: 'standard',
+          kind: 'info',
+        });
+        return;
+      }
+    } else if (itemId === 'armor_plate') {
+      if (playerTelemetry.armor >= maxArm) {
+        store.pushNotification({
+          title: 'ARMOR FULL',
+          detail: `Vest capacity ${maxArm}/${maxArm}`,
+          rarity: 'standard',
+          kind: 'info',
+        });
+        return;
+      }
+    }
+
+    // Stop reloading/aiming cleanly while using item
+    combatRef.current.reloading = false;
+    aimToggleRef.current = false;
+    mouseAimHeldRef.current = false;
+    inv.activeUse = {
+      itemId,
+      elapsed: 0,
+      duration: def.castTime,
+    };
+    audioEngine.playUiClick();
+  };
+
   const beginSlotSwitch = (targetSlot: 0 | 1 | 2) => {
     const cs = combatRef.current;
     if (!cs.slots[targetSlot]) return;
     if (targetSlot === cs.activeSlot && !cs.switching) return;
     if (cs.switching && targetSlot === cs.switchTargetSlot) return;
+    cancelActiveUse('Weapon switched');
     cs.reloading = false;
     cs.reloadElapsed = 0;
     cs.switching = true;
@@ -216,12 +340,28 @@ export const PlayerController: React.FC = () => {
     audioEngine.playUiClick();
   };
 
+  const dropOffsetPos = () => {
+    const p = physicsRef.current;
+    const cam = camStateRef.current;
+    // Drop slightly in front of player (0.85m along camera forward)
+    const fx = -Math.sin(cam.yaw);
+    const fz = -Math.cos(cam.yaw);
+    const jx = (Math.random() - 0.5) * 0.35;
+    const jz = (Math.random() - 0.5) * 0.35;
+    return {
+      x: p.x + fx * 0.85 + jx,
+      y: p.y,
+      z: p.z + fz * 0.85 + jz,
+    };
+  };
+
   useEffect(() => {
     const dom = gl.domElement;
 
     const onKeyDown = (e: KeyboardEvent) => {
       const code = e.code;
-      const mode = useGameStore.getState().mode;
+      const store = useGameStore.getState();
+      const mode = store.mode;
 
       if (
         e.target instanceof HTMLInputElement ||
@@ -231,19 +371,50 @@ export const PlayerController: React.FC = () => {
         return;
       }
 
-      if (code === 'Escape') {
+      // Tab / I toggles Inventory Panel cleanly!
+      if ((code === 'Tab' || code === 'KeyI') && !e.repeat) {
         if (mode === 'playing') {
-          if (document.pointerLockElement) {
-            document.exitPointerLock();
+          e.preventDefault();
+          keysRef.current.clear();
+          mouseFireHeldRef.current = false;
+          mouseAimHeldRef.current = false;
+          if (document.pointerLockElement) document.exitPointerLock();
+          store.setMode('inventory');
+          audioEngine.playUiClick();
+          return;
+        }
+        if (mode === 'inventory') {
+          e.preventDefault();
+          store.setMode('playing');
+          audioEngine.playUiClick();
+          lockPointer();
+          return;
+        }
+      }
+
+      if (code === 'Escape') {
+        if (mode === 'inventory') {
+          store.setMode('playing');
+          audioEngine.playUiClick();
+          lockPointer();
+          e.preventDefault();
+          return;
+        }
+        if (mode === 'playing') {
+          if (invRef.current.activeUse) {
+            cancelActiveUse('Interrupted');
+            e.preventDefault();
+            return;
           }
-          useGameStore.getState().setMode('paused');
+          if (document.pointerLockElement) document.exitPointerLock();
+          store.setMode('paused');
           keysRef.current.clear();
           mouseFireHeldRef.current = false;
           mouseAimHeldRef.current = false;
           e.preventDefault();
         } else if (mode === 'paused') {
-          useGameStore.getState().setMode('playing');
-          dom.requestPointerLock?.();
+          store.setMode('playing');
+          lockPointer();
           e.preventDefault();
         }
         return;
@@ -269,10 +440,20 @@ export const PlayerController: React.FC = () => {
       if (code === 'KeyQ' && !e.repeat) aimToggleRef.current = !aimToggleRef.current;
       if (code === 'KeyR' && !e.repeat) reloadQueuedRef.current = true;
       if ((code === 'KeyE' || code === 'KeyF') && !e.repeat) interactQueuedRef.current = true;
+      if (code === 'KeyX' && !e.repeat) cancelActiveUse('Cancelled by player');
 
+      // Weapon Slots 1-3
       if (code === 'Digit1' && !e.repeat) beginSlotSwitch(0);
       if (code === 'Digit2' && !e.repeat) beginSlotSwitch(1);
       if (code === 'Digit3' && !e.repeat) beginSlotSwitch(2);
+
+      // Healing & Utility Quick-Use Hotkeys 4-9
+      if (code === 'Digit4' && !e.repeat) startConsumableUse('medkit');
+      if (code === 'Digit5' && !e.repeat) startConsumableUse('bandage');
+      if (code === 'Digit6' && !e.repeat) startConsumableUse('nano_injector');
+      if (code === 'Digit7' && !e.repeat) startConsumableUse('armor_plate');
+      if (code === 'Digit8' && !e.repeat) startConsumableUse('stamina_ration');
+      if (code === 'Digit9' && !e.repeat) startConsumableUse('recon_beacon');
 
       keysRef.current.add(code);
     };
@@ -324,20 +505,9 @@ export const PlayerController: React.FC = () => {
       const wasLocked = document.pointerLockElement === dom;
 
       if (e.button === 0) {
-        if (wasLocked) {
-          mouseFireHeldRef.current = true;
-          mouseFirePressedRef.current = true;
-        } else {
-          // Request pointer lock cleanly; also allow firing while dragging fallback
-          try {
-            const p = dom.requestPointerLock?.() as unknown as Promise<void> | undefined;
-            if (p && typeof p.catch === 'function') p.catch(() => {});
-          } catch {
-            // Drag fallback stays available
-          }
-          mouseFireHeldRef.current = true;
-          mouseFirePressedRef.current = true;
-        }
+        if (!wasLocked) lockPointer();
+        mouseFireHeldRef.current = true;
+        mouseFirePressedRef.current = true;
       } else if (e.button === 2) {
         mouseAimHeldRef.current = true;
         mouseDraggingRef.current = !wasLocked;
@@ -372,12 +542,13 @@ export const PlayerController: React.FC = () => {
 
     const onPointerLockChange = () => {
       const locked = document.pointerLockElement === dom;
-      useGameStore.getState().setPointerLocked(locked);
-      if (!locked && useGameStore.getState().mode === 'playing') {
+      const store = useGameStore.getState();
+      store.setPointerLocked(locked);
+      if (!locked && store.mode === 'playing') {
         keysRef.current.clear();
         mouseFireHeldRef.current = false;
         mouseAimHeldRef.current = false;
-        useGameStore.getState().setMode('paused');
+        store.setMode('paused');
       }
     };
 
@@ -404,7 +575,6 @@ export const PlayerController: React.FC = () => {
     };
   }, [gl]);
 
-  // Keep audio volume synced with settings
   const masterVolume = useGameStore((s) => s.settings.masterVolume);
   const sfxVolume = useGameStore((s) => s.settings.sfxVolume);
   useEffect(() => {
@@ -421,15 +591,127 @@ export const PlayerController: React.FC = () => {
     const p = physicsRef.current;
     const cam = camStateRef.current;
     const cs = combatRef.current;
+    const inv = invRef.current;
+    const nowMs = performance.now();
 
-    // Handle external slot switch requests (e.g. clicking HUD slot tabs)
+    // Drain hurt vignette pulse from sentinel defense hits
+    if (playerTelemetry.pendingHurtFlash > 0) {
+      cam.hurtFlash = Math.min(1, Math.max(cam.hurtFlash, playerTelemetry.pendingHurtFlash));
+      playerTelemetry.pendingHurtFlash = 0;
+    }
+    cam.hurtFlash = Math.max(0, cam.hurtFlash - dt * 2.2);
+
+    // ---------------- PROCESS QUEUED INVENTORY UI ACTIONS (ATOMIC) ----------------
+    while (playerTelemetry.inventoryActions.length > 0) {
+      const act = playerTelemetry.inventoryActions.shift()!;
+      if (act.type === 'use_item') {
+        startConsumableUse(act.itemId);
+      } else if (act.type === 'cancel_use') {
+        cancelActiveUse('Cancelled');
+      } else if (act.type === 'drop_item') {
+        const have = inv.items[act.itemId] ?? 0;
+        const dropCount = Math.min(have, act.count);
+        if (dropCount > 0) {
+          inv.items[act.itemId] = have - dropCount;
+          if (inv.activeUse?.itemId === act.itemId && inv.items[act.itemId] <= 0) {
+            cancelActiveUse('Item dropped');
+          }
+          const d = dropOffsetPos();
+          combatRuntime.loot.push(createDroppedStackItem(act.itemId, dropCount, d.x, d.y, d.z));
+          combatRuntime.lootDirty = true;
+          audioEngine.playUiClick();
+          store.pushNotification({
+            title: `DROPPED ${STACK_ITEMS[act.itemId].name}${dropCount > 1 ? ` ×${dropCount}` : ''}`,
+            rarity: STACK_ITEMS[act.itemId].rarity,
+            kind: 'info',
+          });
+        }
+      } else if (act.type === 'drop_equipment') {
+        const eqId = inv.equipment[act.slot];
+        if (eqId) {
+          inv.equipment[act.slot] = null;
+          const d = dropOffsetPos();
+          combatRuntime.loot.push(createDroppedEquipmentItem(eqId, d.x, d.y, d.z));
+          combatRuntime.lootDirty = true;
+          const newMaxArm = getMaxArmor(inv.equipment);
+          playerTelemetry.maxArmor = newMaxArm;
+          if (playerTelemetry.armor > newMaxArm) playerTelemetry.armor = newMaxArm;
+          audioEngine.playUiClick();
+          store.pushNotification({
+            title: `DROPPED ${EQUIPMENT_ITEMS[eqId].name}`,
+            rarity: EQUIPMENT_ITEMS[eqId].rarity,
+            kind: 'info',
+          });
+        }
+      } else if (act.type === 'drop_weapon') {
+        const slotObj = cs.slots[act.slot];
+        const totalWeapons = cs.slots.filter(Boolean).length;
+        if (slotObj && totalWeapons > 1) {
+          cs.slots[act.slot] = null;
+          const d = dropOffsetPos();
+          combatRuntime.loot.push(createDroppedWeaponItem(slotObj.weaponId, slotObj.ammoInMag, d.x, d.y, d.z));
+          combatRuntime.lootDirty = true;
+          audioEngine.playUiClick();
+          store.pushNotification({
+            title: `DROPPED ${WEAPONS[slotObj.weaponId].name}`,
+            detail: `Mag ${slotObj.ammoInMag}/${WEAPONS[slotObj.weaponId].magSize}`,
+            rarity: 'standard',
+            kind: 'info',
+          });
+          if (cs.activeSlot === act.slot) {
+            const fallback = ([0, 1, 2] as const).find((k) => cs.slots[k] !== null) ?? 0;
+            cs.activeSlot = fallback;
+            cs.reloading = false;
+            cs.switching = false;
+            const nextW = cs.slots[fallback];
+            if (nextW) rig.equipWeapon(nextW.weaponId);
+          }
+        } else if (totalWeapons <= 1) {
+          store.pushNotification({
+            title: 'CANNOT DROP LAST WEAPON',
+            detail: 'Keep at least one firearm equipped',
+            rarity: 'standard',
+            kind: 'warn',
+          });
+        }
+      } else if (act.type === 'drop_ammo') {
+        const have = cs.reserveAmmo[act.ammoType] ?? 0;
+        const dropAmt = Math.min(have, act.amount);
+        if (dropAmt > 0) {
+          cs.reserveAmmo[act.ammoType] = have - dropAmt;
+          const d = dropOffsetPos();
+          combatRuntime.loot.push(createDroppedAmmoItem(act.ammoType, dropAmt, d.x, d.y, d.z));
+          combatRuntime.lootDirty = true;
+          audioEngine.playUiClick();
+          store.pushNotification({
+            title: `DROPPED ${AMMO_LABELS[act.ammoType]} ×${dropAmt}`,
+            rarity: 'standard',
+            kind: 'info',
+          });
+        }
+      } else if (act.type === 'reroll_loot') {
+        const fresh = generateMatchLoot();
+        combatRuntime.lootSeed = fresh.seed;
+        combatRuntime.loot = fresh.items;
+        combatRuntime.lootDirty = true;
+        audioEngine.playPickup();
+        store.pushNotification({
+          title: 'ISLAND LOOT RESHUFFLED',
+          detail: `Seed #${fresh.seed}`,
+          rarity: 'elite',
+          kind: 'info',
+        });
+      }
+    }
+
+    // Slot switch requests (clicking HUD slots)
     if (playerTelemetry.slotSwitchRequest !== null) {
       const req = playerTelemetry.slotSwitchRequest;
       playerTelemetry.slotSwitchRequest = null;
       beginSlotSwitch(req);
     }
 
-    // Handle landmark teleport requests from Pause menu
+    // Landmark teleport requests from Pause menu
     if (playerTelemetry.teleportRequest) {
       const tp = playerTelemetry.teleportRequest;
       playerTelemetry.teleportRequest = null;
@@ -464,7 +746,54 @@ export const PlayerController: React.FC = () => {
       cam.fpsFrames = 0;
     }
 
-    // Determine movement input
+    // ---------------- ACTIVE HEALING / CONSUMABLE PROGRESS ----------------
+    if (inv.activeUse && (mode === 'playing' || mode === 'inventory')) {
+      inv.activeUse.elapsed += dt;
+      if (inv.activeUse.elapsed >= inv.activeUse.duration) {
+        const usedId = inv.activeUse.itemId;
+        const def = STACK_ITEMS[usedId];
+        inv.activeUse = null;
+
+        // Atomic decrement AFTER completing cast (so interrupts never consume item!)
+        if ((inv.items[usedId] ?? 0) > 0) {
+          inv.items[usedId] -= 1;
+
+          if (def.healAmount) {
+            playerTelemetry.health = Math.min(playerTelemetry.maxHealth, playerTelemetry.health + def.healAmount);
+          }
+          if (def.armorRestore) {
+            const maxArm = getMaxArmor(inv.equipment);
+            playerTelemetry.armor = Math.min(maxArm, playerTelemetry.armor + def.armorRestore);
+          }
+          if (def.staminaAmount) {
+            cam.stamina = Math.min(100, cam.stamina + def.staminaAmount);
+            cam.sprintExhausted = false;
+          }
+          if (usedId === 'stamina_ration') {
+            playerTelemetry.staminaBoostUntil = nowMs + 10_000;
+          }
+          if (usedId === 'recon_beacon') {
+            playerTelemetry.reconActiveUntil = nowMs + 15_000;
+          }
+
+          audioEngine.playHeal();
+          store.pushNotification({
+            title: `${def.name.toUpperCase()} USED`,
+            detail: def.healAmount
+              ? `+${def.healAmount} Integrity`
+              : def.armorRestore
+                ? `+${def.armorRestore} Armor`
+                : usedId === 'recon_beacon'
+                  ? 'Sentinels revealed on mini-map (15s)'
+                  : 'Stamina boosted (10s)',
+            rarity: def.rarity,
+            kind: 'heal',
+          });
+        }
+      }
+    }
+
+    // Movement input
     const keys = keysRef.current;
     let forward = 0;
     let right = 0;
@@ -473,7 +802,12 @@ export const PlayerController: React.FC = () => {
     let walkKey = false;
     let jumpPressed = false;
 
-    const isAiming = mode === 'playing' && (mouseAimHeldRef.current || aimToggleRef.current) && !cs.reloading && !cs.switching;
+    const isAiming =
+      mode === 'playing' &&
+      (mouseAimHeldRef.current || aimToggleRef.current) &&
+      !cs.reloading &&
+      !cs.switching &&
+      !inv.activeUse;
 
     if (mode === 'playing') {
       if (keys.has('KeyW') || keys.has('ArrowUp')) forward += 1;
@@ -482,53 +816,55 @@ export const PlayerController: React.FC = () => {
       if (keys.has('KeyA') || keys.has('ArrowLeft')) right -= 1;
       sprintKey = (keys.has('ShiftLeft') || keys.has('ShiftRight')) && !isAiming && !mouseFireHeldRef.current;
       crouchKey = keys.has('ControlLeft') || keys.has('ControlRight') || crouchToggleRef.current;
-      walkKey = keys.has('AltLeft') || keys.has('AltRight') || walkToggleRef.current || isAiming;
+      walkKey =
+        keys.has('AltLeft') ||
+        keys.has('AltRight') ||
+        walkToggleRef.current ||
+        isAiming ||
+        Boolean(inv.activeUse);
       jumpPressed = jumpQueuedRef.current;
       jumpQueuedRef.current = false;
+
+      // Sprinting or jumping interrupts healing cleanly without consuming the item!
+      if (inv.activeUse && (sprintKey || jumpPressed)) {
+        cancelActiveUse(jumpPressed ? 'Jumped' : 'Sprinting');
+      }
     } else {
       jumpQueuedRef.current = false;
     }
 
-    // Stamina logic for sprinting
+    // Stamina logic (with Stamina Ration 50% efficiency boost!)
+    const boostActive = nowMs < playerTelemetry.staminaBoostUntil;
+    const drainRate = boostActive ? 7.5 : 15.5;
     const wantsSprint = sprintKey && !crouchKey && !walkKey && (forward > 0 || (forward >= 0 && right !== 0));
     let canSprint = false;
     if (wantsSprint && !cam.sprintExhausted && cam.stamina > 0.5 && mode === 'playing') {
       canSprint = true;
-      cam.stamina = Math.max(0, cam.stamina - 15.5 * dt);
+      cam.stamina = Math.max(0, cam.stamina - drainRate * dt);
       if (cam.stamina <= 0.1) cam.sprintExhausted = true;
     } else {
       cam.stamina = Math.min(100, cam.stamina + (mode === 'playing' ? 19.0 : 30) * dt);
       if (cam.sprintExhausted && cam.stamina >= 22) cam.sprintExhausted = false;
     }
 
-    // Step deterministic physics & collision engine
     const physOut = stepPlayerPhysics(
       p,
-      {
-        forward,
-        right,
-        sprint: canSprint,
-        crouch: crouchKey,
-        walk: walkKey,
-        jumpPressed,
-      },
+      { forward, right, sprint: canSprint, crouch: crouchKey, walk: walkKey, jumpPressed },
       cam.yaw,
       dt,
       world,
     );
 
     let moveState: PlayerMoveState = 'idle';
-    if (!p.grounded) {
-      moveState = 'jumping';
-    } else if (p.crouching) {
-      moveState = 'crouching';
-    } else if (physOut.horizontalSpeed > 0.35) {
+    if (!p.grounded) moveState = 'jumping';
+    else if (p.crouching) moveState = 'crouching';
+    else if (physOut.horizontalSpeed > 0.35) {
       if (canSprint && physOut.horizontalSpeed > 6.1) moveState = 'sprinting';
       else if (walkKey || physOut.horizontalSpeed < 3.45) moveState = 'walking';
       else moveState = 'running';
     }
 
-    // ---------------- COMBAT STATE UPDATE (Switch, Reload, Fire, Loot) ----------------
+    // ---------------- COMBAT STATE UPDATE ----------------
     if (cs.fireCooldown > 0) cs.fireCooldown = Math.max(0, cs.fireCooldown - dt);
     cs.shotSpreadKick = Math.max(0, cs.shotSpreadKick - dt * 2.8);
     if (cs.hitMarkerTimer > 0) cs.hitMarkerTimer = Math.max(0, cs.hitMarkerTimer - dt);
@@ -537,7 +873,6 @@ export const PlayerController: React.FC = () => {
       if (cs.damagePopupTimer <= 0) cs.damagePopup = null;
     }
 
-    // Weapon switching animation lifecycle
     if (cs.switching) {
       cs.switchElapsed += dt;
       const prog = Math.min(1, cs.switchElapsed / cs.switchDuration);
@@ -545,9 +880,7 @@ export const PlayerController: React.FC = () => {
         cs.switchSwappedMesh = true;
         cs.activeSlot = cs.switchTargetSlot;
         const slot = cs.slots[cs.activeSlot];
-        if (slot) {
-          rig.equipWeapon(slot.weaponId);
-        }
+        if (slot) rig.equipWeapon(slot.weaponId);
       }
       if (prog >= 1) {
         cs.switching = false;
@@ -555,10 +888,11 @@ export const PlayerController: React.FC = () => {
       }
     }
 
-    const activeSlotObj = cs.slots[cs.activeSlot] ?? cs.slots[0]!;
+    const activeSlotObj =
+      cs.slots[cs.activeSlot] ??
+      cs.slots.find(Boolean) ?? { weaponId: 'p45_pistol' as WeaponId, ammoInMag: 0 };
     const activeWeapon = WEAPONS[activeSlotObj.weaponId];
 
-    // Reload trigger & completion
     const startReload = () => {
       if (cs.reloading || cs.switching) return;
       if (activeSlotObj.ammoInMag >= activeWeapon.magSize) return;
@@ -567,6 +901,7 @@ export const PlayerController: React.FC = () => {
         audioEngine.playEmptyClick();
         return;
       }
+      cancelActiveUse('Reloading');
       cs.reloading = true;
       cs.reloadElapsed = 0;
       cs.reloadDuration = activeWeapon.reloadTime;
@@ -594,29 +929,27 @@ export const PlayerController: React.FC = () => {
       }
     }
 
-    // Firing logic
+    const pressedThisFrame = mouseFirePressedRef.current;
+    mouseFirePressedRef.current = false;
     const wantsFire =
       mode === 'playing' &&
       !cs.switching &&
       !cs.reloading &&
-      (activeWeapon.automatic ? mouseFireHeldRef.current : mouseFirePressedRef.current);
+      (activeWeapon.automatic ? mouseFireHeldRef.current : pressedThisFrame);
 
-    const pressedThisFrame = mouseFirePressedRef.current;
-    mouseFirePressedRef.current = false;
+    if (wantsFire && inv.activeUse) {
+      cancelActiveUse('Firing');
+    }
 
     if (wantsFire && cs.fireCooldown <= 0) {
       if (activeSlotObj.ammoInMag <= 0) {
-        if (pressedThisFrame) {
-          startReload();
-        }
+        if (pressedThisFrame) startReload();
         cs.fireCooldown = 0.25;
       } else {
-        // Consume ammo & fire!
         activeSlotObj.ammoInMag -= 1;
         cs.fireCooldown = 1 / activeWeapon.fireRate;
         cs.shotsFired += 1;
 
-        // Muzzle flash & audio
         rig.triggerMuzzleFlash();
         rig.getMuzzleWorldPosition(tmpMuzzle);
         combatRuntime.muzzleFlashTimer = 0.06;
@@ -628,16 +961,17 @@ export const PlayerController: React.FC = () => {
 
         audioEngine.playGunshot(activeWeapon.category, 0);
 
-        // Camera center look basis for accurate third-person shooting
         camera.getWorldDirection(tmpCamDir);
         tmpRight.crossVectors(tmpCamDir, THREE.Object3D.DEFAULT_UP).normalize();
         tmpUp.crossVectors(tmpRight, tmpCamDir).normalize();
 
         const movePenalty = Math.min(0.025, physOut.horizontalSpeed * 0.003);
         const crouchBonus = p.crouching ? 0.7 : 1.0;
-        const baseSpread = (isAiming ? activeWeapon.adsSpread : activeWeapon.spread) * crouchBonus + movePenalty + cs.shotSpreadKick * 0.012;
+        const baseSpread =
+          (isAiming ? activeWeapon.adsSpread : activeWeapon.spread) * crouchBonus +
+          movePenalty +
+          cs.shotSpreadKick * 0.012;
 
-        const now = performance.now();
         let anyHit = false;
         let anyHeadshot = false;
         let anyKill = false;
@@ -653,7 +987,6 @@ export const PlayerController: React.FC = () => {
             ? hit.point
             : camera.position.clone().addScaledVector(tmpRayDir, activeWeapon.range);
 
-          // Ballistic tracer streak from exact 3D rifle muzzle to hit point
           combatRuntime.tracers.push({
             id: combatRuntime.nextVfxId++,
             sx: tmpMuzzle.x,
@@ -663,7 +996,7 @@ export const PlayerController: React.FC = () => {
             ey: endPoint.y,
             ez: endPoint.z,
             color: rig.getMuzzleAccentColor(),
-            bornAt: now,
+            bornAt: nowMs,
           });
 
           if (hit) {
@@ -676,7 +1009,7 @@ export const PlayerController: React.FC = () => {
               ny: hit.normal.y,
               nz: hit.normal.z,
               kind: hit.kind,
-              bornAt: now,
+              bornAt: nowMs,
             });
 
             if (hit.targetId) {
@@ -686,7 +1019,6 @@ export const PlayerController: React.FC = () => {
                 const isHead = hit.kind === 'target_head';
                 if (isHead) anyHeadshot = true;
 
-                // Gentle distance falloff beyond 55% of weapon max range
                 const falloffStart = activeWeapon.range * 0.55;
                 const falloff =
                   hit.distance > falloffStart
@@ -706,7 +1038,7 @@ export const PlayerController: React.FC = () => {
                 if (target.health <= 0) {
                   target.health = 0;
                   target.alive = false;
-                  target.respawnAt = now + (target.kind === 'range_plate' ? 4000 : 14000);
+                  target.respawnAt = nowMs + (target.kind === 'range_plate' ? 4000 : 14000);
                   anyKill = true;
                   cs.targetsEliminated += 1;
                 }
@@ -732,7 +1064,6 @@ export const PlayerController: React.FC = () => {
           audioEngine.playHitMarker(anyHeadshot, anyKill);
         }
 
-        // Apply crisp camera recoil kick
         const rMult = isAiming ? 0.62 : 1.0;
         const kickP = activeWeapon.recoilPitch * rMult * (p.crouching ? 0.78 : 1.0);
         const kickY = (Math.random() - 0.5) * 2 * activeWeapon.recoilYaw * rMult;
@@ -742,138 +1073,180 @@ export const PlayerController: React.FC = () => {
       }
     }
 
-    // Smooth camera recoil spring recovery
     const recDecay = 1 - Math.exp(-10.5 * dt);
     cam.recoilPitchOffset -= cam.recoilPitchOffset * recDecay;
     cam.recoilYawOffset -= cam.recoilYawOffset * recDecay;
 
-    // ---------------- NEARBY LOOT DETECTION & INTERACTION [E] ----------------
+    // ---------------- NEARBY LOOT DETECTION & ATOMIC PICKUP [E / F] ----------------
+    const cap = getBackpackCapacity(inv.equipment);
+    const used = getBackpackUsed(inv.items);
     let bestLootIdx = -1;
-    let bestLootDist = 3.4;
+    let bestLootDist = 3.6;
+    let nearbyCount = 0;
+
     for (let i = 0; i < combatRuntime.loot.length; i++) {
       const it = combatRuntime.loot[i];
       if (it.collected) continue;
       const d = Math.hypot(it.position[0] - p.x, it.position[2] - p.z);
-      if (d < bestLootDist && Math.abs(it.position[1] - (p.y + 0.4)) < 2.6) {
-        bestLootDist = d;
-        bestLootIdx = i;
+      if (d < 3.6 && Math.abs(it.position[1] - (p.y + 0.45)) < 2.8) {
+        nearbyCount += 1;
+        if (d < bestLootDist) {
+          bestLootDist = d;
+          bestLootIdx = i;
+        }
       }
     }
 
     let nearbyPrompt: NearbyLootPrompt | null = null;
     if (bestLootIdx >= 0 && mode === 'playing') {
       const item = combatRuntime.loot[bestLootIdx];
-      cs.nearbyLootId = item.id;
-      if (item.kind === 'weapon' && item.weaponId) {
-        const w = WEAPONS[item.weaponId];
+      const info = getLootDisplayInfo(item);
+      let action: NearbyLootPrompt['action'] = 'COLLECT';
+
+      if (item.category === 'weapon') {
         const hasEmptySlot = cs.slots[0] === null || cs.slots[1] === null;
-        nearbyPrompt = {
-          id: item.id,
-          label: w.name,
-          sublabel: hasEmptySlot
-            ? `${w.code} · DMG ${w.damage} · MAG ${w.magSize}`
-            : `REPLACE ${activeWeapon.name}`,
-          action: hasEmptySlot ? 'EQUIP' : 'REPLACE',
-          kind: 'weapon',
-          distance: bestLootDist,
-          weaponCategory: CATEGORY_LABELS[w.category] ?? w.category.toUpperCase(),
-        };
-      } else if (item.kind === 'ammo' && item.ammoType) {
-        nearbyPrompt = {
-          id: item.id,
-          label: `${AMMO_LABELS[item.ammoType]} ×${item.amount}`,
-          sublabel: 'RESERVE SUPPLY PACK',
-          action: 'COLLECT',
-          kind: 'ammo',
-          distance: bestLootDist,
-        };
-      } else if (item.kind === 'medkit') {
-        nearbyPrompt = {
-          id: item.id,
-          label: 'FIELD MEDKIT',
-          sublabel: '+50 INTEGRITY',
-          action: 'COLLECT',
-          kind: 'medkit',
-          distance: bestLootDist,
-        };
-      } else if (item.kind === 'bandage') {
-        nearbyPrompt = {
-          id: item.id,
-          label: 'TRAUMA PATCH',
-          sublabel: '+25 INTEGRITY',
-          action: 'COLLECT',
-          kind: 'bandage',
-          distance: bestLootDist,
-        };
-      } else if (item.kind === 'armor') {
-        nearbyPrompt = {
-          id: item.id,
-          label: `BALLISTIC PLATE LV.${item.armorLevel ?? 2}`,
-          sublabel: '+40 ARMOR',
-          action: 'COLLECT',
-          kind: 'armor',
-          distance: bestLootDist,
-        };
+        action = hasEmptySlot ? 'EQUIP' : 'REPLACE';
+      } else if (item.category === 'equipment') {
+        const eq = item.equipmentId ? EQUIPMENT_ITEMS[item.equipmentId] : null;
+        action = eq && inv.equipment[eq.slot] ? 'REPLACE' : 'EQUIP';
+      } else if ((item.category === 'medical' || item.category === 'utility') && item.stackItemId) {
+        const def = STACK_ITEMS[item.stackItemId];
+        if (used + def.weight > cap) {
+          action = 'FULL';
+        }
       }
-    } else {
-      cs.nearbyLootId = null;
+
+      nearbyPrompt = {
+        uid: item.uid,
+        label: info.name,
+        sublabel:
+          action === 'REPLACE' && item.category === 'weapon'
+            ? `REPLACE ${activeWeapon.name}`
+            : action === 'FULL'
+              ? `NEED ${STACK_ITEMS[item.stackItemId!].weight} SLOT (${used}/${cap})`
+              : info.sublabel,
+        action,
+        category: item.category,
+        catLabel: info.catLabel,
+        rarity: item.rarity,
+        distance: bestLootDist,
+        extraCount: Math.max(0, nearbyCount - 1),
+      };
     }
 
     if (mode === 'playing' && interactQueuedRef.current && bestLootIdx >= 0) {
       interactQueuedRef.current = false;
       const item = combatRuntime.loot[bestLootIdx];
-      item.collected = true;
-      combatRuntime.lootDirty = true;
 
-      if (item.kind === 'weapon' && item.weaponId) {
-        const pickedDef = WEAPONS[item.weaponId];
-        // Pick an empty primary/secondary slot if available, otherwise replace current active slot!
-        let targetSlot: 0 | 1 | 2 = cs.activeSlot;
-        let replacedWeaponId: WeaponId | null = null;
-        if (cs.slots[1] === null) {
-          targetSlot = 1;
-        } else {
-          replacedWeaponId = cs.slots[cs.activeSlot]?.weaponId ?? null;
+      // Strict atomic guard — impossible to duplicate items!
+      if (!item.collected) {
+        if (item.category === 'weapon' && item.weaponId) {
+          const pickedDef = WEAPONS[item.weaponId];
+          const pickedMag = item.ammoInMag ?? pickedDef.magSize;
+          let targetSlot: 0 | 1 | 2 = cs.activeSlot;
+          let replaced: WeaponSlotState | null = null;
+
+          if (cs.slots[0] === null) targetSlot = 0;
+          else if (cs.slots[1] === null) targetSlot = 1;
+          else replaced = cs.slots[cs.activeSlot];
+
+          item.collected = true;
+          combatRuntime.lootDirty = true;
+
+          if (replaced) {
+            const d = dropOffsetPos();
+            combatRuntime.loot.push(
+              createDroppedWeaponItem(replaced.weaponId, replaced.ammoInMag, d.x, d.y, d.z),
+            );
+          }
+
+          cs.slots[targetSlot] = { weaponId: item.weaponId, ammoInMag: pickedMag };
+          cs.activeSlot = targetSlot;
+          cs.reloading = false;
+          cs.switching = false;
+          rig.equipWeapon(item.weaponId);
+          audioEngine.playPickup();
+          store.pushNotification({
+            title: `${pickedDef.name}`,
+            detail: replaced ? `Replaced ${WEAPONS[replaced.weaponId].name}` : `Equipped to Slot ${targetSlot + 1}`,
+            rarity: item.rarity,
+            kind: 'equip',
+          });
+        } else if (item.category === 'ammo' && item.ammoType) {
+          item.collected = true;
+          combatRuntime.lootDirty = true;
+          const amt = item.amount ?? 30;
+          cs.reserveAmmo[item.ammoType] += amt;
+          audioEngine.playPickup();
+          store.pushNotification({
+            title: `${AMMO_LABELS[item.ammoType]} ×${amt}`,
+            detail: `Reserve: ${cs.reserveAmmo[item.ammoType]}`,
+            rarity: item.rarity,
+            kind: 'pickup',
+          });
+        } else if (item.category === 'equipment' && item.equipmentId) {
+          const eqDef = EQUIPMENT_ITEMS[item.equipmentId];
+          const prevEq = inv.equipment[eqDef.slot];
+          item.collected = true;
+          combatRuntime.lootDirty = true;
+
+          if (prevEq) {
+            const d = dropOffsetPos();
+            combatRuntime.loot.push(createDroppedEquipmentItem(prevEq, d.x, d.y, d.z));
+          }
+
+          inv.equipment[eqDef.slot] = item.equipmentId;
+          if (eqDef.slot === 'vest') {
+            const newMax = eqDef.maxArmor ?? 40;
+            playerTelemetry.maxArmor = newMax;
+            playerTelemetry.armor = Math.max(playerTelemetry.armor, Math.round(newMax * 0.75));
+          }
+          audioEngine.playPickup();
+          store.pushNotification({
+            title: eqDef.name.toUpperCase(),
+            detail: prevEq ? `Replaced ${EQUIPMENT_ITEMS[prevEq].name}` : eqDef.slot.toUpperCase() + ' EQUIPPED',
+            rarity: eqDef.rarity,
+            kind: 'equip',
+          });
+        } else if ((item.category === 'medical' || item.category === 'utility') && item.stackItemId) {
+          const def = STACK_ITEMS[item.stackItemId];
+          const qty = item.amount ?? 1;
+          const freeSlots = cap - used;
+          const canFit = Math.floor(freeSlots / def.weight);
+
+          if (canFit <= 0) {
+            store.pushNotification({
+              title: 'BACKPACK FULL',
+              detail: `Drop items [Tab] or equip a larger pack`,
+              rarity: 'standard',
+              kind: 'warn',
+            });
+          } else {
+            const taken = Math.min(qty, canFit);
+            inv.items[item.stackItemId] = (inv.items[item.stackItemId] ?? 0) + taken;
+            if (taken >= qty) {
+              item.collected = true;
+            } else {
+              item.amount = qty - taken;
+            }
+            combatRuntime.lootDirty = true;
+            audioEngine.playPickup();
+            store.pushNotification({
+              title: `${def.name}${taken > 1 ? ` ×${taken}` : ''}`,
+              detail: taken < qty ? `Partial pickup (${qty - taken} left)` : 'Added to backpack [Tab]',
+              rarity: def.rarity,
+              kind: 'pickup',
+            });
+          }
         }
-
-        if (replacedWeaponId) {
-          const drop = createDroppedWeaponLoot(
-            replacedWeaponId,
-            p.x + Math.sin(cam.yaw) * 0.6,
-            p.y,
-            p.z + Math.cos(cam.yaw) * 0.6,
-          );
-          combatRuntime.loot.push(drop);
-        }
-
-        cs.slots[targetSlot] = { weaponId: item.weaponId, ammoInMag: pickedDef.magSize };
-        cs.reserveAmmo[pickedDef.ammoType] += Math.round(pickedDef.magSize * 1.5);
-        cs.activeSlot = targetSlot;
-        cs.reloading = false;
-        cs.switching = false;
-        rig.equipWeapon(item.weaponId);
-        audioEngine.playPickup();
-      } else if (item.kind === 'ammo' && item.ammoType) {
-        cs.reserveAmmo[item.ammoType] += item.amount;
-        audioEngine.playPickup();
-      } else if (item.kind === 'medkit') {
-        playerTelemetry.health = Math.min(playerTelemetry.maxHealth, playerTelemetry.health + 50);
-        audioEngine.playHeal();
-      } else if (item.kind === 'bandage') {
-        playerTelemetry.health = Math.min(playerTelemetry.maxHealth, playerTelemetry.health + 25);
-        audioEngine.playHeal();
-      } else if (item.kind === 'armor') {
-        playerTelemetry.armor = Math.min(100, playerTelemetry.armor + 40);
-        audioEngine.playPickup();
       }
     } else {
       interactQueuedRef.current = false;
     }
 
-    // ---------------- CHARACTER ORIENTATION ----------------
+    // ---------------- CHARACTER ORIENTATION & ANIMATION ----------------
     if (mode === 'playing') {
       if (isAiming || mouseFireHeldRef.current) {
-        // Face straight along camera yaw when aiming or firing
         cam.charYaw = dampAngle(cam.charYaw, cam.yaw, 18.0, dt);
       } else if (Math.hypot(physOut.desiredDirX, physOut.desiredDirZ) > 0.12) {
         const targetYaw = Math.atan2(-physOut.desiredDirX, -physOut.desiredDirZ);
@@ -884,7 +1257,6 @@ export const PlayerController: React.FC = () => {
     rig.root.position.set(p.x, p.y, p.z);
     rig.root.rotation.y = cam.charYaw;
 
-    // Update smooth procedural skeletal + weapon animations
     const animOut = updateOperativeAnimation(rig, {
       dt,
       speed: physOut.horizontalSpeed,
@@ -917,14 +1289,11 @@ export const PlayerController: React.FC = () => {
       cam.titleOrbitAngle += dt * 0.14;
       const dist = 5.4;
       const orbitYaw = 0.55 + Math.sin(cam.titleOrbitAngle) * 0.48;
-      const focusX = p.x + 0.5;
-      const focusY = p.y + 1.48;
-      const focusZ = p.z - 1.2;
       const rawCamX = p.x + Math.sin(orbitYaw) * dist;
       const rawCamY = p.y + 2.15 + Math.sin(cam.titleOrbitAngle * 0.7) * 0.18;
       const rawCamZ = p.z + Math.cos(orbitYaw) * dist;
       cam.smoothPos.lerp(new THREE.Vector3(rawCamX, rawCamY, rawCamZ), 1 - Math.exp(-4 * dt));
-      cam.smoothLook.lerp(new THREE.Vector3(focusX, focusY, focusZ - 4.0), 1 - Math.exp(-4 * dt));
+      cam.smoothLook.lerp(new THREE.Vector3(p.x + 0.5, p.y + 1.48, p.z - 5.2), 1 - Math.exp(-4 * dt));
       camera.position.copy(cam.smoothPos);
       camera.lookAt(cam.smoothLook);
     } else {
@@ -957,15 +1326,7 @@ export const PlayerController: React.FC = () => {
       const desiredZ = pivotZ - lookDirZ * desiredDist;
 
       const [safeX, safeY, safeZ] = resolveCameraCollision(
-        pivotX,
-        pivotY,
-        pivotZ,
-        desiredX,
-        desiredY,
-        desiredZ,
-        world,
-        0.95,
-        0.3,
+        pivotX, pivotY, pivotZ, desiredX, desiredY, desiredZ, world, 0.95, 0.3,
       );
 
       const camPosLerp = 1 - Math.exp(-(isAiming ? 22 : 16) * dt);
@@ -973,19 +1334,14 @@ export const PlayerController: React.FC = () => {
       cam.smoothPos.y += (safeY - cam.smoothPos.y) * camPosLerp;
       cam.smoothPos.z += (safeZ - cam.smoothPos.z) * camPosLerp;
 
-      const lookTargetX = pivotX + lookDirX * 18.0;
-      const lookTargetY = pivotY + lookDirY * 18.0;
-      const lookTargetZ = pivotZ + lookDirZ * 18.0;
-
       const lookLerp = 1 - Math.exp(-26 * dt);
-      cam.smoothLook.x += (lookTargetX - cam.smoothLook.x) * lookLerp;
-      cam.smoothLook.y += (lookTargetY - cam.smoothLook.y) * lookLerp;
-      cam.smoothLook.z += (lookTargetZ - cam.smoothLook.z) * lookLerp;
+      cam.smoothLook.x += (pivotX + lookDirX * 18.0 - cam.smoothLook.x) * lookLerp;
+      cam.smoothLook.y += (pivotY + lookDirY * 18.0 - cam.smoothLook.y) * lookLerp;
+      cam.smoothLook.z += (pivotZ + lookDirZ * 18.0 - cam.smoothLook.z) * lookLerp;
 
       camera.position.copy(cam.smoothPos);
       camera.lookAt(cam.smoothLook);
 
-      // Dynamic FOV (sprint widening, ADS zoom, precision optic zoom)
       const targetFov = isDmrScoped
         ? Math.max(24, settings.fov - 34)
         : isAiming
@@ -998,7 +1354,7 @@ export const PlayerController: React.FC = () => {
       }
     }
 
-    // Update high-frequency telemetry (zero React re-renders)
+    // Update high-frequency telemetry
     playerTelemetry.x = p.x;
     playerTelemetry.y = p.y;
     playerTelemetry.z = p.z;
@@ -1020,7 +1376,6 @@ export const PlayerController: React.FC = () => {
     playerTelemetry.aiming = isAiming;
     playerTelemetry.activeWeaponId = activeSlotObj.weaponId;
 
-    // Crosshair spread calculation in pixels
     const spreadPx =
       (isAiming ? 4 : 9) +
       activeWeapon.spread * 190 * (isAiming ? 0.35 : 1) +
@@ -1029,11 +1384,13 @@ export const PlayerController: React.FC = () => {
       cs.shotSpreadKick * 10 -
       (p.crouching ? 3 : 0);
 
-    // Push throttled snapshot to Zustand (~16Hz)
+    // Throttled HUD + Inventory sync (~16Hz)
     cam.hudTimer += dt;
     if (cam.hudTimer >= 0.06) {
       cam.hudTimer = 0;
       const sector = getSectorInfo(p.x, p.z);
+      store.pruneNotifications();
+
       store.updateHud({
         x: p.x,
         y: p.y,
@@ -1080,6 +1437,26 @@ export const PlayerController: React.FC = () => {
         shotsFired: cs.shotsFired,
         shotsHit: cs.shotsHit,
         muzzleFlashId: cs.muzzleFlashId,
+        hitHurtFlash: cam.hurtFlash,
+      });
+
+      store.updateInventory({
+        items: { ...inv.items },
+        equipment: { ...inv.equipment },
+        capacity: cap,
+        used,
+        maxArmor: getMaxArmor(inv.equipment),
+        activeUse: inv.activeUse
+          ? {
+              itemId: inv.activeUse.itemId,
+              label: STACK_ITEMS[inv.activeUse.itemId].name,
+              progress: Math.min(1, inv.activeUse.elapsed / Math.max(0.1, inv.activeUse.duration)),
+              timeLeft: Math.max(0, inv.activeUse.duration - inv.activeUse.elapsed),
+            }
+          : null,
+        reconRemaining: Math.max(0, (playerTelemetry.reconActiveUntil - nowMs) / 1000),
+        staminaBoostRemaining: Math.max(0, (playerTelemetry.staminaBoostUntil - nowMs) / 1000),
+        lootSeed: combatRuntime.lootSeed,
       });
     }
   });

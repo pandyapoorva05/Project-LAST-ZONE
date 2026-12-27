@@ -1277,3 +1277,581 @@ input[type='range'].tactical-slider::-webkit-slider-thumb {
     bottom: 242px;
   }
 }
+
+
+/* ==================== PHASE 3: LOOT, INVENTORY & HEALING SYSTEM ==================== */
+
+/* Top-left stacked header + toast notifications */
+.hud-top-left-stack {
+  position: absolute;
+  top: 16px;
+  left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.hud-phase-card {
+  padding: 8px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.toast-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-width: 260px;
+}
+
+.toast-item {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 6px 11px;
+  border-left: 3px solid var(--sand);
+  animation: killFade 3.4s ease forwards;
+}
+
+.toast-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+.toast-detail {
+  font-size: 9px;
+  color: var(--text-secondary);
+}
+
+/* Center Active Healing Progress Bar */
+.cast-progress {
+  position: fixed;
+  left: 50%;
+  top: calc(50% + 58px);
+  transform: translateX(-50%);
+  width: 240px;
+  padding: 9px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  z-index: 18;
+  border-color: rgba(110, 168, 125, 0.55);
+}
+
+.cast-progress-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10px;
+  color: var(--text-primary);
+}
+
+.cast-progress-title {
+  color: #8ad19c;
+  font-weight: 700;
+}
+
+.cast-progress-hint {
+  font-size: 9px;
+  color: var(--text-dim);
+  text-align: center;
+  letter-spacing: 0.06em;
+}
+
+.loot-extra {
+  font-size: 9px;
+  padding: 1px 4px;
+  color: var(--text-secondary);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.hud-boost-pill {
+  padding: 2px 5px;
+  font-size: 9px;
+  font-weight: 700;
+  color: #101410;
+  background: #d9a959;
+}
+
+/* Quick-use medical / utility strip above bottom-left status card */
+.quick-bar {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 6px;
+  pointer-events: auto;
+}
+
+.quick-slot {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  font-size: 10px;
+  color: var(--text-primary);
+  border: 1px solid rgba(140, 150, 142, 0.25);
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.quick-slot:hover:not(.empty) {
+  border-color: var(--sand);
+  background: rgba(54, 62, 52, 0.9);
+}
+
+.quick-slot.empty {
+  opacity: 0.36;
+}
+
+.quick-key {
+  font-size: 9px;
+  color: var(--sand);
+  font-weight: 700;
+}
+
+.quick-qty {
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.quick-bag {
+  margin-left: 4px;
+  border-color: rgba(194, 178, 148, 0.42);
+  color: var(--sand);
+}
+
+/* ==================== FULL INVENTORY PANEL ==================== */
+.inv-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 45;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(7, 10, 8, 0.72);
+  backdrop-filter: blur(8px);
+}
+
+.inv-window {
+  width: 100%;
+  max-width: 1040px;
+  max-height: calc(100vh - 40px);
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.75);
+}
+
+.inv-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding-bottom: 12px;
+  border-bottom: 1px solid rgba(140, 150, 142, 0.24);
+}
+
+.inv-title {
+  font-size: 28px;
+  font-weight: 800;
+  line-height: 1;
+  color: var(--text-primary);
+}
+
+.inv-header-vitals {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.inv-vital-pill {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  color: var(--text-primary);
+}
+
+.inv-mini-track {
+  width: 68px;
+  height: 7px;
+  background: rgba(10, 12, 11, 0.9);
+  border: 1px solid rgba(140, 150, 142, 0.25);
+  overflow: hidden;
+}
+
+.inv-mini-fill {
+  height: 100%;
+  transition: width 0.15s ease;
+}
+
+.inv-reroll-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  font-size: 12px;
+}
+
+.inv-close-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  font-size: 13px;
+}
+
+.inv-cast-banner {
+  padding: 8px 12px;
+  background: rgba(34, 54, 40, 0.65);
+  border: 1px solid rgba(110, 168, 125, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11px;
+}
+
+.inv-cast-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.inv-cancel-link {
+  color: #ff946b;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  text-decoration: underline;
+}
+
+.inv-body {
+  display: grid;
+  grid-template-columns: 1.05fr 1.15fr 0.95fr;
+  gap: 16px;
+}
+
+@media (max-width: 920px) {
+  .inv-body {
+    grid-template-columns: 1fr;
+  }
+}
+
+.inv-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.inv-sec-label {
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  color: var(--sand);
+}
+
+.inv-slot-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.inv-gear-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  text-align: left;
+  background: rgba(18, 22, 19, 0.85);
+  border: 1px solid rgba(140, 150, 142, 0.22);
+  border-left: 3px solid rgba(140, 150, 142, 0.35);
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.inv-gear-card:hover {
+  background: rgba(34, 40, 34, 0.92);
+}
+
+.inv-gear-card.equipped {
+  background: rgba(74, 84, 56, 0.34);
+}
+
+.inv-gear-card.selected {
+  border-color: var(--sand);
+  background: rgba(68, 76, 52, 0.45);
+}
+
+.inv-slot-key {
+  width: 20px;
+  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--sand);
+  background: rgba(12, 14, 13, 0.9);
+  border: 1px solid rgba(140, 150, 142, 0.3);
+  flex-shrink: 0;
+}
+
+.inv-gear-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.inv-gear-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-primary);
+  line-height: 1.08;
+}
+
+.inv-gear-sub {
+  font-size: 9px;
+  color: var(--text-secondary);
+}
+
+.inv-ammo-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 4px;
+}
+
+.inv-ammo-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 4px;
+  font-size: 9px;
+  color: var(--text-secondary);
+  background: rgba(18, 22, 19, 0.85);
+  border: 1px solid rgba(140, 150, 142, 0.22);
+}
+
+.inv-ammo-chip strong {
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.inv-ammo-chip.selected {
+  border-color: var(--sand);
+  background: rgba(68, 76, 52, 0.45);
+}
+
+.inv-ammo-chip.empty {
+  opacity: 0.42;
+}
+
+.inv-cap-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10px;
+}
+
+.inv-cap-full {
+  color: #ff6259;
+  font-weight: 700;
+}
+
+.inv-cap-track {
+  height: 7px;
+  background: rgba(10, 12, 11, 0.92);
+  border: 1px solid rgba(140, 150, 142, 0.26);
+  overflow: hidden;
+}
+
+.inv-cap-fill {
+  height: 100%;
+  transition: width 0.2s ease;
+}
+
+.inv-filter-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+}
+
+.inv-bag-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+  min-height: 220px;
+  align-content: start;
+}
+
+.inv-item-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 8px 10px 8px;
+  background: rgba(18, 22, 19, 0.88);
+  border: 1px solid rgba(140, 150, 142, 0.22);
+  border-top: 3px solid var(--sand);
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.inv-item-card:hover {
+  background: rgba(34, 40, 34, 0.94);
+}
+
+.inv-item-card.selected {
+  border-color: var(--sand);
+  background: rgba(68, 76, 52, 0.45);
+}
+
+.inv-item-top {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  font-size: 9px;
+}
+
+.inv-item-key {
+  color: var(--sand);
+}
+
+.inv-item-qty {
+  color: var(--text-primary);
+  font-weight: 700;
+}
+
+.inv-item-icon {
+  padding: 4px 0;
+}
+
+.inv-item-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-primary);
+  line-height: 1;
+}
+
+.inv-item-wt {
+  font-size: 9px;
+  color: var(--text-dim);
+}
+
+.inv-empty-bag,
+.inv-empty-insp {
+  grid-column: 1 / -1;
+  padding: 28px 12px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--text-dim);
+  border: 1px dashed rgba(140, 150, 142, 0.25);
+}
+
+/* Inspector */
+.inv-inspector {
+  padding: 14px;
+  background: rgba(14, 17, 15, 0.85);
+  border: 1px solid rgba(140, 150, 142, 0.24);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  height: 100%;
+}
+
+.inv-insp-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(140, 150, 142, 0.22);
+}
+
+.inv-insp-icon {
+  width: 52px;
+  height: 52px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(140, 150, 142, 0.3);
+  flex-shrink: 0;
+}
+
+.inv-rarity-pill {
+  display: inline-block;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  padding: 2px 6px;
+  margin-bottom: 4px;
+}
+
+.inv-insp-title {
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--text-primary);
+}
+
+.inv-insp-desc {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.inv-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 7px;
+}
+
+.inv-stat-grid > div {
+  padding: 6px 8px;
+  background: rgba(24, 28, 25, 0.85);
+  border: 1px solid rgba(140, 150, 142, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 10px;
+}
+
+.inv-stat-grid strong {
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.inv-insp-actions {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.inv-act-btn {
+  width: 100%;
+  padding: 10px 14px;
+  font-size: 15px;
+}
+
+.inv-act-btn:disabled,
+.inv-drop-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.inv-drop-row {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+}
+
+.inv-drop-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 8px 10px;
+  font-size: 12px;
+}

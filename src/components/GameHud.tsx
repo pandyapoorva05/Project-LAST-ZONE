@@ -1,5 +1,18 @@
 import React, { useEffect, useRef } from 'react';
-import { Compass, Crosshair, Heart, Shield, Target, Waves, Zap } from 'lucide-react';
+import {
+  Backpack,
+  Bandage,
+  Compass,
+  Crosshair,
+  Heart,
+  HeartPulse,
+  Radar,
+  Shield,
+  Syringe,
+  Target,
+  Waves,
+  Zap,
+} from 'lucide-react';
 import { AMMO_LABELS, WEAPONS } from '../data/catalog';
 import {
   COMPOUNDS,
@@ -9,6 +22,7 @@ import {
   getRiverHalfWidth,
   getTerrainHeight,
 } from '../data/islandLayout';
+import { RARITY_META, STACK_ITEMS, StackItemId } from '../game/lootSystem';
 import { getWorldData } from '../game/worldData';
 import { combatRuntime, playerTelemetry, useGameStore } from '../store/gameStore';
 
@@ -22,7 +36,32 @@ const CATEGORY_TAGS: Record<string, string> = {
   pistol: 'SIDEARM',
 };
 
-/** Pre-render static IRON ISLE terrain base layer once into an offscreen canvas */
+const QUICK_ITEMS: StackItemId[] = [
+  'medkit',
+  'bandage',
+  'nano_injector',
+  'armor_plate',
+  'stamina_ration',
+  'recon_beacon',
+];
+
+function quickIcon(id: StackItemId) {
+  switch (id) {
+    case 'medkit':
+      return <HeartPulse size={13} color="#6ea87d" />;
+    case 'bandage':
+      return <Bandage size={13} color="#c4bfb0" />;
+    case 'nano_injector':
+      return <Syringe size={13} color="#58c2c9" />;
+    case 'armor_plate':
+      return <Shield size={13} color="#6ca0cc" />;
+    case 'stamina_ration':
+      return <Zap size={13} color="#d9a959" />;
+    case 'recon_beacon':
+      return <Radar size={13} color="#6ca0cc" />;
+  }
+}
+
 function buildMinimapBaseCanvas(): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = MAP_SIZE;
@@ -75,7 +114,6 @@ function buildMinimapBaseCanvas(): HTMLCanvasElement {
     ((wz - worldMin) / span) * MAP_SIZE,
   ];
 
-  // Roads
   ctx.strokeStyle = 'rgba(176, 170, 152, 0.72)';
   ctx.lineWidth = 2.6;
   ROAD_SEGMENTS.forEach(([x1, z1, x2, z2]) => {
@@ -87,7 +125,6 @@ function buildMinimapBaseCanvas(): HTMLCanvasElement {
     ctx.stroke();
   });
 
-  // Bridges
   const world = getWorldData();
   ctx.strokeStyle = '#d4c39e';
   ctx.lineWidth = 4.0;
@@ -100,7 +137,6 @@ function buildMinimapBaseCanvas(): HTMLCanvasElement {
     ctx.stroke();
   });
 
-  // Compound footprints & labels
   ctx.font = '600 8px "JetBrains Mono", monospace';
   ctx.textAlign = 'center';
   COMPOUNDS.forEach((c) => {
@@ -111,12 +147,10 @@ function buildMinimapBaseCanvas(): HTMLCanvasElement {
     ctx.beginPath();
     ctx.arc(cx, cy, cr, 0, Math.PI * 2);
     ctx.stroke();
-
     ctx.fillStyle = 'rgba(232, 234, 230, 0.85)';
     ctx.fillText(c.name.split(' ')[0], cx, cy + 3);
   });
 
-  // Subtle tactical grid overlay
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
   ctx.lineWidth = 1;
   for (let i = 1; i < 4; i++) {
@@ -152,15 +186,37 @@ const MiniMap: React.FC = () => {
         ctx.clearRect(0, 0, MAP_SIZE, MAP_SIZE);
         ctx.drawImage(base, 0, 0);
 
-        // Draw active patrol sentinel dots
+        const now = performance.now();
+        const reconActive = now < playerTelemetry.reconActiveUntil;
+
+        // Recon sweep wave
+        if (reconActive) {
+          const pxx = ((playerTelemetry.x - worldMin) / span) * MAP_SIZE;
+          const pyy = ((playerTelemetry.z - worldMin) / span) * MAP_SIZE;
+          const r = ((now * 0.055) % 86);
+          ctx.strokeStyle = `rgba(108, 160, 204, ${Math.max(0, 1 - r / 86) * 0.65})`;
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.arc(pxx, pyy, r, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+
+        // Draw active patrol sentinel dots (brightened + ringed during Recon Beacon scan!)
         for (let i = 0; i < combatRuntime.targets.length; i++) {
           const tg = combatRuntime.targets[i];
           if (!tg.alive || tg.kind !== 'sentinel') continue;
           const tx = ((tg.x - worldMin) / span) * MAP_SIZE;
           const ty = ((tg.z - worldMin) / span) * MAP_SIZE;
-          ctx.fillStyle = '#e04f4f';
+          if (reconActive) {
+            ctx.strokeStyle = 'rgba(255, 82, 71, 0.78)';
+            ctx.lineWidth = 1.2;
+            ctx.beginPath();
+            ctx.arc(tx, ty, 5.2, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+          ctx.fillStyle = reconActive ? '#ff4a42' : '#d94d4d';
           ctx.beginPath();
-          ctx.arc(tx, ty, 2.3, 0, Math.PI * 2);
+          ctx.arc(tx, ty, reconActive ? 2.8 : 2.1, 0, Math.PI * 2);
           ctx.fill();
         }
 
@@ -203,13 +259,16 @@ const MiniMap: React.FC = () => {
 
   const sectorCode = useGameStore((s) => s.hud.sectorCode);
   const sectorName = useGameStore((s) => s.hud.sectorName);
+  const reconRemaining = useGameStore((s) => s.inventory.reconRemaining);
 
   return (
     <div className="hud-minimap-wrap">
       <div className="tactical-panel tactical-clip hud-minimap-card">
         <div className="hud-minimap-header font-mono">
           <span className="hud-accent">{sectorCode}</span>
-          <span className="hud-muted">{sectorName}</span>
+          <span className="hud-muted">
+            {reconRemaining > 0 ? `SCAN ${reconRemaining.toFixed(0)}s` : sectorName}
+          </span>
         </div>
         <div className="hud-minimap-frame">
           <canvas ref={canvasRef} width={MAP_SIZE} height={MAP_SIZE} className="hud-minimap-canvas" />
@@ -232,11 +291,15 @@ function getCardinal(deg: number): string {
 export const GameHud: React.FC = () => {
   const hud = useGameStore((s) => s.hud);
   const combat = useGameStore((s) => s.combat);
+  const inv = useGameStore((s) => s.inventory);
+  const notifications = useGameStore((s) => s.notifications);
   const fps = useGameStore((s) => s.fps);
   const showFps = useGameStore((s) => s.settings.showFps);
   const mode = useGameStore((s) => s.mode);
+  const setMode = useGameStore((s) => s.setMode);
   const pointerLocked = useGameStore((s) => s.pointerLocked);
   const requestSlotSwitch = useGameStore((s) => s.requestSlotSwitch);
+  const enqueue = useGameStore((s) => s.enqueueInventoryAction);
 
   if (mode !== 'playing') return null;
 
@@ -245,6 +308,7 @@ export const GameHud: React.FC = () => {
   const cardinal = getCardinal(bearing);
 
   const hpPct = Math.max(0, Math.min(100, (hud.health / hud.maxHealth) * 100));
+  const armPct = Math.max(0, Math.min(100, (hud.armor / Math.max(1, inv.maxArmor)) * 100));
   const stamPct = Math.max(0, Math.min(100, (hud.stamina / hud.maxStamina) * 100));
 
   const moveLabel = hud.moveState.toUpperCase();
@@ -261,27 +325,35 @@ export const GameHud: React.FC = () => {
             ? '#8a9966'
             : '#a4aaa3';
 
-  const activeSlotObj = combat.slots[combat.activeSlot] ?? combat.slots[0]!;
+  const activeSlotObj =
+    combat.slots[combat.activeSlot] ?? combat.slots.find(Boolean) ?? { weaponId: 'p45_pistol' as const, ammoInMag: 0 };
   const activeWeapon = WEAPONS[activeSlotObj.weaponId];
   const reserve = combat.reserveAmmo[activeWeapon.ammoType];
   const lowAmmo = activeSlotObj.ammoInMag <= Math.ceil(activeWeapon.magSize * 0.25);
   const emptyAmmo = activeSlotObj.ammoInMag === 0;
   const isDmrScoped = combat.aiming && activeWeapon.id === 'm24_dmr';
 
+  const openInventory = () => {
+    if (document.pointerLockElement) document.exitPointerLock();
+    setMode('inventory');
+  };
+
   return (
     <div className="hud-root">
-      {/* Subtle tactical edge vignette */}
+      {/* Subtle tactical edge vignette + pulse hit hurt flash */}
       <div
         className="hud-vignette"
         style={{
           background:
-            isDmrScoped
-              ? 'radial-gradient(circle at center, transparent 30%, rgba(4,6,5,0.92) 66%)'
-              : combat.aiming
-                ? 'radial-gradient(circle at center, transparent 54%, rgba(8,10,9,0.5) 100%)'
-                : hud.moveState === 'sprinting'
-                  ? 'radial-gradient(circle at center, transparent 60%, rgba(8,10,9,0.46) 100%)'
-                  : 'radial-gradient(circle at center, transparent 68%, rgba(8,10,9,0.28) 100%)',
+            combat.hitHurtFlash > 0.02
+              ? `radial-gradient(circle at center, transparent 48%, rgba(190,34,34,${combat.hitHurtFlash * 0.58}) 100%)`
+              : isDmrScoped
+                ? 'radial-gradient(circle at center, transparent 30%, rgba(4,6,5,0.92) 66%)'
+                : combat.aiming
+                  ? 'radial-gradient(circle at center, transparent 54%, rgba(8,10,9,0.5) 100%)'
+                  : hud.moveState === 'sprinting'
+                    ? 'radial-gradient(circle at center, transparent 60%, rgba(8,10,9,0.46) 100%)'
+                    : 'radial-gradient(circle at center, transparent 68%, rgba(8,10,9,0.28) 100%)',
         }}
       />
 
@@ -301,30 +373,16 @@ export const GameHud: React.FC = () => {
       {!isDmrScoped && (
         <div className={`crosshair-wrap ${combat.aiming ? 'aiming' : ''}`}>
           <div className="crosshair-dot" />
-          <span
-            className="ch-tick ch-top"
-            style={{ transform: `translate(-50%, ${-combat.crosshairSpread - 6}px)` }}
-          />
-          <span
-            className="ch-tick ch-bottom"
-            style={{ transform: `translate(-50%, ${combat.crosshairSpread}px)` }}
-          />
-          <span
-            className="ch-tick ch-left"
-            style={{ transform: `translate(${-combat.crosshairSpread - 6}px, -50%)` }}
-          />
-          <span
-            className="ch-tick ch-right"
-            style={{ transform: `translate(${combat.crosshairSpread}px, -50%)` }}
-          />
+          <span className="ch-tick ch-top" style={{ transform: `translate(-50%, ${-combat.crosshairSpread - 6}px)` }} />
+          <span className="ch-tick ch-bottom" style={{ transform: `translate(-50%, ${combat.crosshairSpread}px)` }} />
+          <span className="ch-tick ch-left" style={{ transform: `translate(${-combat.crosshairSpread - 6}px, -50%)` }} />
+          <span className="ch-tick ch-right" style={{ transform: `translate(${combat.crosshairSpread}px, -50%)` }} />
         </div>
       )}
 
       {/* Hit Marker X Feedback */}
       {combat.hitMarkerActive && (
-        <div
-          className={`hitmarker ${combat.hitMarkerKill ? 'kill' : combat.hitMarkerHeadshot ? 'headshot' : ''}`}
-        >
+        <div className={`hitmarker ${combat.hitMarkerKill ? 'kill' : combat.hitMarkerHeadshot ? 'headshot' : ''}`}>
           <span className="hm-leg hm-1" />
           <span className="hm-leg hm-2" />
           <span className="hm-leg hm-3" />
@@ -339,15 +397,52 @@ export const GameHud: React.FC = () => {
         </div>
       )}
 
-      {/* Nearby Loot Interaction Prompt */}
-      {combat.nearbyLoot && (
-        <div className="loot-prompt tactical-panel tactical-clip-sm">
-          <kbd className="loot-key font-mono">E</kbd>
+      {/* Active Healing / Consumable Progress Ring */}
+      {inv.activeUse && (
+        <div className="cast-progress tactical-panel tactical-clip-sm font-mono">
+          <div className="cast-progress-head">
+            <span className="cast-progress-title">{inv.activeUse.label.toUpperCase()}</span>
+            <span>{inv.activeUse.timeLeft.toFixed(1)}s</span>
+          </div>
+          <div className="reload-bar-track">
+            <div
+              className="reload-bar-fill"
+              style={{ width: `${Math.round(inv.activeUse.progress * 100)}%`, background: '#6ea87d' }}
+            />
+          </div>
+          <div className="cast-progress-hint">[X] / FIRE / JUMP TO CANCEL</div>
+        </div>
+      )}
+
+      {/* Nearby Loot Interaction Prompt (rarity-bordered) */}
+      {combat.nearbyLoot && !inv.activeUse && (
+        <div
+          className="loot-prompt tactical-panel tactical-clip-sm"
+          style={{ borderColor: RARITY_META[combat.nearbyLoot.rarity].color }}
+        >
+          <kbd
+            className="loot-key font-mono"
+            style={{
+              background: combat.nearbyLoot.action === 'FULL' ? '#5e2b2b' : RARITY_META[combat.nearbyLoot.rarity].color,
+              color: combat.nearbyLoot.action === 'FULL' ? '#f5e2e2' : '#101410',
+            }}
+          >
+            E
+          </kbd>
           <div className="loot-prompt-info">
             <div className="loot-prompt-top">
               <span className="loot-action font-mono">{combat.nearbyLoot.action}</span>
-              {combat.nearbyLoot.weaponCategory && (
-                <span className="loot-cat font-mono">{combat.nearbyLoot.weaponCategory}</span>
+              <span
+                className="loot-cat font-mono"
+                style={{
+                  color: RARITY_META[combat.nearbyLoot.rarity].color,
+                  borderColor: RARITY_META[combat.nearbyLoot.rarity].color,
+                }}
+              >
+                {RARITY_META[combat.nearbyLoot.rarity].label} · {combat.nearbyLoot.catLabel}
+              </span>
+              {combat.nearbyLoot.extraCount > 0 && (
+                <span className="loot-extra font-mono">+{combat.nearbyLoot.extraCount}</span>
               )}
             </div>
             <div className="loot-name font-display">{combat.nearbyLoot.label}</div>
@@ -371,17 +466,35 @@ export const GameHud: React.FC = () => {
         </div>
         {!pointerLocked && (
           <div className="hud-pointer-hint font-mono">
-            Click viewport to lock aim · LMB Fire · RMB Aim
+            Click to lock aim · [TAB] Inventory · [E] Loot
           </div>
         )}
       </div>
 
-      {/* Top-left Phase Indicator */}
-      <div className="hud-phase tactical-panel tactical-clip-sm">
-        <div className="hud-phase-title font-display">
-          PROJECT: <span className="hud-accent">LAST ZONE</span>
+      {/* Top-left Phase Indicator + Toast Notifications */}
+      <div className="hud-top-left-stack">
+        <div className="hud-phase-card tactical-panel tactical-clip-sm">
+          <div className="hud-phase-title font-display">
+            PROJECT: <span className="hud-accent">LAST ZONE</span>
+          </div>
+          <div className="hud-phase-sub font-mono">PHASE 3 // LOOT &amp; INVENTORY</div>
         </div>
-        <div className="hud-phase-sub font-mono">PHASE 2 // COMBAT &amp; WEAPONS</div>
+
+        {/* Toast Pickup & Healing Notifications */}
+        <div className="toast-stack">
+          {notifications.map((n) => (
+            <div
+              key={n.id}
+              className="toast-item tactical-panel tactical-clip-sm font-mono"
+              style={{ borderLeftColor: RARITY_META[n.rarity].color }}
+            >
+              <span className="toast-title" style={{ color: n.kind === 'warn' ? '#ff946b' : '#e8eae6' }}>
+                {n.title}
+              </span>
+              {n.detail && <span className="toast-detail">{n.detail}</span>}
+            </div>
+          ))}
+        </div>
       </div>
 
       {/* Top-right Combat Score, Telemetry & FPS */}
@@ -401,8 +514,37 @@ export const GameHud: React.FC = () => {
         {showFps && <span className="hud-fps">{fps} FPS</span>}
       </div>
 
-      {/* Bottom-left Health, Armor, Stamina & Player Status */}
+      {/* Bottom-left Quick-Use Supplies + Health / Armor / Stamina Card */}
       <div className="hud-status-wrap">
+        <div className="quick-bar font-mono">
+          {QUICK_ITEMS.map((id) => {
+            const count = inv.items[id] ?? 0;
+            const def = STACK_ITEMS[id];
+            return (
+              <button
+                key={id}
+                type="button"
+                className={`quick-slot tactical-panel ${count <= 0 ? 'empty' : ''}`}
+                title={`${def.name} [${def.hotkey}]`}
+                onClick={() => enqueue({ type: 'use_item', itemId: id })}
+              >
+                <span className="quick-key">{def.hotkey}</span>
+                {quickIcon(id)}
+                <span className="quick-qty">{count}</span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            className="quick-slot quick-bag tactical-panel"
+            title="Open Inventory [Tab]"
+            onClick={openInventory}
+          >
+            <Backpack size={13} color="#c2b294" />
+            <span>{inv.used}/{inv.capacity}</span>
+          </button>
+        </div>
+
         <div className="tactical-panel tactical-clip hud-status-card">
           <div className="hud-status-top font-mono">
             <div className="hud-status-badges">
@@ -411,6 +553,9 @@ export const GameHud: React.FC = () => {
               </span>
               <span className="hud-muted">{stanceLabel}</span>
               {combat.aiming && <span className="hud-ads-pill">ADS</span>}
+              {inv.staminaBoostRemaining > 0 && (
+                <span className="hud-boost-pill">BOOST {Math.ceil(inv.staminaBoostRemaining)}s</span>
+              )}
               {hud.inWater && (
                 <span className="hud-wade">
                   <Waves size={12} /> WADE
@@ -425,13 +570,10 @@ export const GameHud: React.FC = () => {
           <div className="hud-bar-row">
             <Shield size={13} color="#7eaec4" />
             <div className="hud-bar-track">
-              <div
-                className="hud-bar-fill"
-                style={{ width: `${Math.min(100, hud.armor)}%`, background: '#5b8ea8' }}
-              />
+              <div className="hud-bar-fill" style={{ width: `${armPct}%`, background: '#5b8ea8' }} />
             </div>
             <span className="hud-bar-num font-mono" style={{ color: '#9eb6c2' }}>
-              {hud.armor}
+              {hud.armor}/{inv.maxArmor}
             </span>
           </div>
 
@@ -442,7 +584,7 @@ export const GameHud: React.FC = () => {
                 className="hud-bar-fill"
                 style={{
                   width: `${hpPct}%`,
-                  background: 'linear-gradient(90deg, #5d6a43 0%, #8a9966 100%)',
+                  background: hpPct < 30 ? 'linear-gradient(90deg, #992828 0%, #d94141 100%)' : 'linear-gradient(90deg, #5d6a43 0%, #8a9966 100%)',
                 }}
               />
             </div>
@@ -452,27 +594,21 @@ export const GameHud: React.FC = () => {
           <div className="hud-bar-row">
             <Zap size={13} color="#c2b294" />
             <div className="hud-bar-track">
-              <div
-                className="hud-bar-fill"
-                style={{ width: `${stamPct}%`, background: '#c2b294' }}
-              />
+              <div className="hud-bar-fill" style={{ width: `${stamPct}%`, background: '#c2b294' }} />
             </div>
             <span className="hud-bar-num font-mono">{Math.round(hud.stamina)}</span>
           </div>
 
           <div className="hud-status-foot font-mono">
             <span>SURFACE: {hud.surface}</span>
-            <span>
-              {hud.walkToggle ? 'WALK LOCK ON' : hud.crouchToggle ? 'CROUCH LOCK ON' : 'WARDEN RIG'}
-            </span>
+            <span>{hud.walkToggle ? 'WALK LOCK ON' : hud.crouchToggle ? 'CROUCH LOCK ON' : '[TAB] BAG'}</span>
           </div>
         </div>
       </div>
 
-      {/* Weapon & Ammunition Card (Positioned cleanly left of Mini-Map) */}
+      {/* Weapon & Ammunition Card */}
       <div className="hud-weapon-wrap">
         <div className="tactical-panel tactical-clip hud-weapon-card">
-          {/* Interactive Weapon Slot Switcher */}
           <div className="weapon-slots-row font-mono">
             {([0, 1, 2] as const).map((slotIdx) => {
               const sObj = combat.slots[slotIdx];
@@ -492,7 +628,6 @@ export const GameHud: React.FC = () => {
             })}
           </div>
 
-          {/* Active Weapon Identity */}
           <div className="weapon-head">
             <div>
               <div className="weapon-cat font-mono">
@@ -509,14 +644,10 @@ export const GameHud: React.FC = () => {
             </div>
           </div>
 
-          {/* Reload / Switch Bar or Ammo Label */}
           {combat.reloading ? (
             <div className="reload-bar-wrap">
               <div className="reload-bar-track">
-                <div
-                  className="reload-bar-fill"
-                  style={{ width: `${Math.round(combat.reloadProgress * 100)}%` }}
-                />
+                <div className="reload-bar-fill" style={{ width: `${Math.round(combat.reloadProgress * 100)}%` }} />
               </div>
               <span className="reload-label font-mono">RELOADING</span>
             </div>
@@ -544,15 +675,13 @@ export const GameHud: React.FC = () => {
       {/* Bottom-center Compact Controls Strip */}
       <div className="hud-controls tactical-panel tactical-clip-sm font-mono">
         <span><kbd>LMB</kbd> Fire</span>
-        <span><kbd>RMB/Q</kbd> Aim</span>
+        <span><kbd>RMB</kbd> Aim</span>
         <span><kbd>R</kbd> Reload</span>
-        <span><kbd>1-3</kbd> Swap</span>
-        <span><kbd>E</kbd> Pickup</span>
-        <span><kbd>SHIFT</kbd> Sprint</span>
-        <span><kbd>CTRL</kbd> Crouch</span>
+        <span><kbd>E</kbd> Loot</span>
+        <span><kbd>TAB</kbd> Bag</span>
+        <span><kbd>4-9</kbd> Use</span>
       </div>
 
-      {/* Bottom-right Live Mini-Map */}
       <MiniMap />
     </div>
   );

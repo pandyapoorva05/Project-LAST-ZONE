@@ -3,6 +3,7 @@ import { Canvas } from '@react-three/fiber';
 import * as THREE from 'three';
 import { CombatWorld } from './components/CombatWorld';
 import { GameHud } from './components/GameHud';
+import { InventoryPanel } from './components/InventoryPanel';
 import { IronIsleWorld } from './components/IronIsleWorld';
 import { OverlayMenus } from './components/OverlayMenus';
 import { PlayerController } from './components/PlayerController';
@@ -77,6 +78,7 @@ export function App() {
       </SceneErrorBoundary>
 
       <GameHud />
+      <InventoryPanel />
       <OverlayMenus />
     </div>
   );

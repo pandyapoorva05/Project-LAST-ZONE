@@ -1,12 +1,23 @@
 import { create } from 'zustand';
 import { WEAPONS } from '../data/catalog';
-import { AmmoType, GameSettings, LootItemKind, WeaponId } from '../types/game';
-import { CombatTarget, createWorldLoot } from '../game/combatEngine';
-import { LootSpawn } from '../types/game';
+import { CombatTarget } from '../game/combatEngine';
+import {
+  EquippedGearState,
+  EquipmentItemId,
+  ItemRarity,
+  LootCategory,
+  StackItemId,
+  WorldLootItem,
+  generateMatchLoot,
+  getBackpackCapacity,
+  getBackpackUsed,
+  getMaxArmor,
+} from '../game/lootSystem';
+import { AmmoType, GameSettings, WeaponId } from '../types/game';
 
 export type PlayerStance = 'standing' | 'crouching' | 'airborne';
 export type PlayerMoveState = 'idle' | 'walking' | 'running' | 'sprinting' | 'crouching' | 'jumping';
-export type AppMode = 'title' | 'playing' | 'paused';
+export type AppMode = 'title' | 'playing' | 'paused' | 'inventory';
 
 export interface WeaponSlotState {
   weaponId: WeaponId;
@@ -14,13 +25,43 @@ export interface WeaponSlotState {
 }
 
 export interface NearbyLootPrompt {
-  id: string;
+  uid: string;
   label: string;
   sublabel: string;
-  action: 'EQUIP' | 'REPLACE' | 'COLLECT';
-  kind: LootItemKind;
+  action: 'EQUIP' | 'REPLACE' | 'COLLECT' | 'FULL';
+  category: LootCategory;
+  catLabel: string;
+  rarity: ItemRarity;
   distance: number;
-  weaponCategory?: string;
+  extraCount: number;
+}
+
+export interface ToastNotification {
+  id: number;
+  title: string;
+  detail?: string;
+  rarity: ItemRarity;
+  kind: 'pickup' | 'heal' | 'warn' | 'info' | 'equip';
+  createdAt: number;
+}
+
+export interface ActiveUseState {
+  itemId: StackItemId;
+  label: string;
+  progress: number; // 0..1
+  timeLeft: number;
+}
+
+export interface InventoryHudState {
+  items: Record<StackItemId, number>;
+  equipment: EquippedGearState;
+  capacity: number;
+  used: number;
+  maxArmor: number;
+  activeUse: ActiveUseState | null;
+  reconRemaining: number;
+  staminaBoostRemaining: number;
+  lootSeed: number;
 }
 
 export interface CombatHudState {
@@ -29,10 +70,10 @@ export interface CombatHudState {
   reserveAmmo: Record<AmmoType, number>;
   aiming: boolean;
   reloading: boolean;
-  reloadProgress: number; // 0..1
+  reloadProgress: number;
   switching: boolean;
-  switchProgress: number; // 0..1
-  crosshairSpread: number; // px offset
+  switchProgress: number;
+  crosshairSpread: number;
   hitMarkerActive: boolean;
   hitMarkerHeadshot: boolean;
   hitMarkerKill: boolean;
@@ -44,6 +85,7 @@ export interface CombatHudState {
   shotsFired: number;
   shotsHit: number;
   muzzleFlashId: number;
+  hitHurtFlash: number; // 0..1 red vignette when taking pulse hit
 }
 
 export interface TracerVfx {
@@ -93,6 +135,40 @@ export interface PlayerHudState {
   crouchToggle: boolean;
 }
 
+export type InventoryActionRequest =
+  | { type: 'use_item'; itemId: StackItemId }
+  | { type: 'drop_item'; itemId: StackItemId; count: number }
+  | { type: 'drop_equipment'; slot: 'vest' | 'helmet' | 'backpack' }
+  | { type: 'drop_weapon'; slot: 0 | 1 | 2 }
+  | { type: 'drop_ammo'; ammoType: AmmoType; amount: number }
+  | { type: 'cancel_use' }
+  | { type: 'reroll_loot' };
+
+const initialLootGen = generateMatchLoot();
+
+const INITIAL_GEAR: EquippedGearState = {
+  vest: 'vest_lv1',
+  helmet: 'helmet_lv1',
+  backpack: null,
+};
+
+const INITIAL_ITEMS: Record<StackItemId, number> = {
+  bandage: 2,
+  medkit: 1,
+  nano_injector: 0,
+  armor_plate: 1,
+  stamina_ration: 1,
+  recon_beacon: 0,
+};
+
+const INITIAL_RESERVE: Record<AmmoType, number> = {
+  '5.56mm': WEAPONS.k14_ar.defaultReserve,
+  '9mm': 0,
+  '7.62mm': 0,
+  '12ga': 0,
+  '.45acp': WEAPONS.p45_pistol.defaultReserve,
+};
+
 /**
  * High-frequency mutable telemetry shared between PlayerController, CombatWorld,
  * Mini-map canvas, and directional light shadow follower with ZERO React re-renders.
@@ -115,20 +191,26 @@ export const playerTelemetry = {
   surface: 'ASPHALT',
   health: 100,
   maxHealth: 100,
-  armor: 50,
+  armor: 40,
+  maxArmor: getMaxArmor(INITIAL_GEAR),
   stamina: 100,
   maxStamina: 100,
   walkToggle: false,
   crouchToggle: false,
   aiming: false,
   activeWeaponId: 'k14_ar' as WeaponId,
+  reconActiveUntil: 0,
+  staminaBoostUntil: 0,
   teleportRequest: null as null | { x: number; y?: number; z: number; yaw?: number },
   slotSwitchRequest: null as null | (0 | 1 | 2),
+  inventoryActions: [] as InventoryActionRequest[],
+  pendingHurtFlash: 0,
 };
 
-/** Mutable live combat world state (read at 60Hz by CombatWorld & PlayerController) */
+/** Mutable live combat & loot world state (read at 60Hz by CombatWorld & PlayerController) */
 export const combatRuntime = {
-  loot: createWorldLoot() as LootSpawn[],
+  lootSeed: initialLootGen.seed,
+  loot: initialLootGen.items as WorldLootItem[],
   lootDirty: true,
   targets: [] as CombatTarget[],
   tracers: [] as TracerVfx[],
@@ -137,14 +219,6 @@ export const combatRuntime = {
   muzzleFlashTimer: 0,
   muzzleFlashPos: { x: 0, y: 0, z: 0 },
   muzzleFlashColor: '#f5c77e',
-};
-
-const INITIAL_RESERVE: Record<AmmoType, number> = {
-  '5.56mm': WEAPONS.k14_ar.defaultReserve,
-  '9mm': WEAPONS.mk9_smg.defaultReserve,
-  '7.62mm': WEAPONS.m24_dmr.defaultReserve,
-  '12ga': WEAPONS.s12_shotgun.defaultReserve,
-  '.45acp': WEAPONS.p45_pistol.defaultReserve,
 };
 
 const DEFAULT_SETTINGS: GameSettings = {
@@ -160,6 +234,8 @@ const DEFAULT_SETTINGS: GameSettings = {
   graphicsQuality: 'high',
 };
 
+let toastIdCounter = 1;
+
 interface GameStoreState {
   mode: AppMode;
   pointerLocked: boolean;
@@ -168,6 +244,8 @@ interface GameStoreState {
   settings: GameSettings;
   hud: PlayerHudState;
   combat: CombatHudState;
+  inventory: InventoryHudState;
+  notifications: ToastNotification[];
   setMode: (mode: AppMode) => void;
   setPointerLocked: (locked: boolean) => void;
   setSelectedSkinId: (id: string) => void;
@@ -175,8 +253,12 @@ interface GameStoreState {
   updateSettings: (partial: Partial<GameSettings>) => void;
   updateHud: (partial: Partial<PlayerHudState>) => void;
   updateCombat: (partial: Partial<CombatHudState>) => void;
+  updateInventory: (partial: Partial<InventoryHudState>) => void;
+  pushNotification: (n: Omit<ToastNotification, 'id' | 'createdAt'>) => void;
+  pruneNotifications: () => void;
   requestTeleport: (x: number, z: number, yaw?: number) => void;
   requestSlotSwitch: (slot: 0 | 1 | 2) => void;
+  enqueueInventoryAction: (action: InventoryActionRequest) => void;
 }
 
 export const useGameStore = create<GameStoreState>((set) => ({
@@ -185,10 +267,11 @@ export const useGameStore = create<GameStoreState>((set) => ({
   selectedSkinId: 'vanguard_olive',
   fps: 60,
   settings: DEFAULT_SETTINGS,
+  notifications: [],
   hud: {
     health: 100,
     maxHealth: 100,
-    armor: 50,
+    armor: 40,
     stamina: 100,
     maxStamina: 100,
     stance: 'standing',
@@ -232,6 +315,18 @@ export const useGameStore = create<GameStoreState>((set) => ({
     shotsFired: 0,
     shotsHit: 0,
     muzzleFlashId: 0,
+    hitHurtFlash: 0,
+  },
+  inventory: {
+    items: { ...INITIAL_ITEMS },
+    equipment: { ...INITIAL_GEAR },
+    capacity: getBackpackCapacity(INITIAL_GEAR),
+    used: getBackpackUsed(INITIAL_ITEMS),
+    maxArmor: getMaxArmor(INITIAL_GEAR),
+    activeUse: null,
+    reconRemaining: 0,
+    staminaBoostRemaining: 0,
+    lootSeed: initialLootGen.seed,
   },
   setMode: (mode) => set({ mode }),
   setPointerLocked: (pointerLocked) => set({ pointerLocked }),
@@ -249,10 +344,36 @@ export const useGameStore = create<GameStoreState>((set) => ({
     set((state) => ({
       combat: { ...state.combat, ...partial },
     })),
+  updateInventory: (partial) =>
+    set((state) => ({
+      inventory: { ...state.inventory, ...partial },
+    })),
+  pushNotification: (n) =>
+    set((state) => {
+      const entry: ToastNotification = {
+        ...n,
+        id: toastIdCounter++,
+        createdAt: performance.now(),
+      };
+      return {
+        notifications: [entry, ...state.notifications].slice(0, 4),
+      };
+    }),
+  pruneNotifications: () =>
+    set((state) => {
+      const now = performance.now();
+      const filtered = state.notifications.filter((n) => now - n.createdAt < 3400);
+      return filtered.length === state.notifications.length ? state : { notifications: filtered };
+    }),
   requestTeleport: (x, z, yaw) => {
     playerTelemetry.teleportRequest = { x, z, yaw };
   },
   requestSlotSwitch: (slot) => {
     playerTelemetry.slotSwitchRequest = slot;
   },
+  enqueueInventoryAction: (action) => {
+    playerTelemetry.inventoryActions.push(action);
+  },
 }));
+
+export type { EquipmentItemId };
