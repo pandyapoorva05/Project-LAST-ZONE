@@ -37,6 +37,7 @@ import {
   NearbyLootPrompt,
   PlayerMoveState,
   WeaponSlotState,
+  brRuntime,
   combatRuntime,
   playerTelemetry,
   useGameStore,
@@ -594,7 +595,97 @@ export const PlayerController: React.FC = () => {
     const inv = invRef.current;
     const nowMs = performance.now();
 
-    // Drain hurt vignette pulse from sentinel defense hits
+    // Clean full reset when starting or replaying a Battle Royale match
+    if (brRuntime.resetRequested) {
+      brRuntime.resetRequested = false;
+      const fresh = generateMatchLoot();
+      combatRuntime.lootSeed = fresh.seed;
+      combatRuntime.loot = fresh.items;
+      combatRuntime.lootDirty = true;
+      combatRuntime.tracers = [];
+      combatRuntime.impacts = [];
+
+      const spY = sampleGroundSupport(0, startZ, getWalkableHeight(0, startZ) + 0.5, world).height;
+      p.x = 0;
+      p.y = spY;
+      p.z = startZ;
+      p.vx = 0;
+      p.vy = 0;
+      p.vz = 0;
+      p.grounded = true;
+      p.crouching = false;
+      crouchToggleRef.current = false;
+      walkToggleRef.current = false;
+      aimToggleRef.current = false;
+      keysRef.current.clear();
+
+      cam.yaw = 0;
+      cam.pitch = -0.14;
+      cam.charYaw = 0;
+      cam.recoilPitchOffset = 0;
+      cam.recoilYawOffset = 0;
+      cam.stamina = 100;
+      cam.sprintExhausted = false;
+      cam.hurtFlash = 0;
+
+      playerTelemetry.health = 100;
+      playerTelemetry.armor = 40;
+      playerTelemetry.maxArmor = 40;
+      playerTelemetry.reconActiveUntil = 0;
+      playerTelemetry.staminaBoostUntil = 0;
+
+      cs.activeSlot = 0;
+      cs.slots = [
+        { weaponId: 'k14_ar', ammoInMag: WEAPONS.k14_ar.magSize },
+        null,
+        { weaponId: 'p45_pistol', ammoInMag: WEAPONS.p45_pistol.magSize },
+      ];
+      cs.reserveAmmo = {
+        '5.56mm': WEAPONS.k14_ar.defaultReserve,
+        '9mm': 0,
+        '7.62mm': 0,
+        '12ga': 0,
+        '.45acp': WEAPONS.p45_pistol.defaultReserve,
+      };
+      cs.reloading = false;
+      cs.switching = false;
+      cs.shotsFired = 0;
+      cs.shotsHit = 0;
+      cs.targetsEliminated = 0;
+      rig.equipWeapon('k14_ar');
+
+      inv.equipment = { vest: 'vest_lv1', helmet: 'helmet_lv1', backpack: null };
+      inv.items = {
+        bandage: 2,
+        medkit: 1,
+        nano_injector: 0,
+        armor_plate: 1,
+        stamina_ration: 1,
+        recon_beacon: 0,
+      };
+      inv.activeUse = null;
+    }
+
+    // Match Deployment Countdown (4s -> 0s)
+    if (mode === 'countdown') {
+      brRuntime.countdownRemaining -= dt;
+      if (brRuntime.countdownRemaining <= 0) {
+        brRuntime.countdownRemaining = 0;
+        store.updateMatch({ countdown: 0 });
+        store.setMode('playing');
+        lockPointer();
+        store.pushNotification({
+          title: 'MATCH STARTED',
+          detail: `${brRuntime.totalSurvivors} operatives deployed on IRON ISLE`,
+          rarity: 'veteran',
+          kind: 'info',
+        });
+      } else {
+        store.updateMatch({ countdown: brRuntime.countdownRemaining });
+      }
+    }
+
+    // Drain hurt vignette pulse from sentinel / AI hits
     if (playerTelemetry.pendingHurtFlash > 0) {
       cam.hurtFlash = Math.min(1, Math.max(cam.hurtFlash, playerTelemetry.pendingHurtFlash));
       playerTelemetry.pendingHurtFlash = 0;
@@ -982,7 +1073,14 @@ export const PlayerController: React.FC = () => {
           const sy = (Math.random() - 0.5) * 2 * baseSpread;
           tmpRayDir.copy(tmpCamDir).addScaledVector(tmpRight, sx).addScaledVector(tmpUp, sy).normalize();
 
-          const hit = castCombatRay(camera.position, tmpRayDir, activeWeapon.range, world, combatRuntime.targets);
+          const hit = castCombatRay(
+            camera.position,
+            tmpRayDir,
+            activeWeapon.range,
+            world,
+            combatRuntime.targets,
+            brRuntime.bots,
+          );
           const endPoint = hit
             ? hit.point
             : camera.position.clone().addScaledVector(tmpRayDir, activeWeapon.range);
@@ -1012,7 +1110,53 @@ export const PlayerController: React.FC = () => {
               bornAt: nowMs,
             });
 
-            if (hit.targetId) {
+            if (hit.botId) {
+              const bot = brRuntime.bots.find((b) => b.id === hit.botId);
+              if (bot && bot.alive) {
+                anyHit = true;
+                const isHead = hit.kind === 'target_head';
+                if (isHead) {
+                  anyHeadshot = true;
+                  brRuntime.playerHeadshots += 1;
+                }
+                const falloffStart = activeWeapon.range * 0.55;
+                const falloff =
+                  hit.distance > falloffStart
+                    ? Math.max(0.55, 1 - (hit.distance - falloffStart) / (activeWeapon.range * 0.7))
+                    : 1.0;
+                const dmg = Math.round(activeWeapon.damage * (isHead ? activeWeapon.headshotMult : 1.0) * falloff);
+                const armorAbsorb = Math.min(bot.armor, Math.round(dmg * 0.45));
+                bot.armor = Math.max(0, bot.armor - armorAbsorb);
+                bot.health -= dmg - armorAbsorb;
+                bot.hitFlash = 1.0;
+                totalDmgDealt += dmg;
+                brRuntime.playerDamageDealt += dmg;
+
+                if (bot.health <= 0) {
+                  bot.health = 0;
+                  bot.alive = false;
+                  bot.deathTime = nowMs;
+                  anyKill = true;
+                  cs.targetsEliminated += 1;
+                  brRuntime.playerKills += 1;
+                  // Drop eliminated operative's weapon & a medkit onto the battlefield!
+                  combatRuntime.loot.push(
+                    createDroppedWeaponItem(bot.weaponId, WEAPONS[bot.weaponId].magSize, bot.x, bot.y, bot.z),
+                  );
+                  combatRuntime.loot.push(
+                    createDroppedStackItem('bandage', 1, bot.x + 0.7, bot.y, bot.z + 0.4),
+                  );
+                  combatRuntime.lootDirty = true;
+                  store.pushKillFeed({
+                    killer: 'WARDEN-1',
+                    victim: bot.callsign,
+                    weapon: activeWeapon.code,
+                    headshot: isHead,
+                    isPlayerInvolved: true,
+                  });
+                }
+              }
+            } else if (hit.targetId) {
               const target = combatRuntime.targets.find((t) => t.id === hit.targetId);
               if (target && target.alive) {
                 anyHit = true;
@@ -1165,6 +1309,7 @@ export const PlayerController: React.FC = () => {
           cs.reloading = false;
           cs.switching = false;
           rig.equipWeapon(item.weaponId);
+          brRuntime.lootCollected += 1;
           audioEngine.playPickup();
           store.pushNotification({
             title: `${pickedDef.name}`,
@@ -1177,6 +1322,7 @@ export const PlayerController: React.FC = () => {
           combatRuntime.lootDirty = true;
           const amt = item.amount ?? 30;
           cs.reserveAmmo[item.ammoType] += amt;
+          brRuntime.lootCollected += 1;
           audioEngine.playPickup();
           store.pushNotification({
             title: `${AMMO_LABELS[item.ammoType]} ×${amt}`,
@@ -1201,6 +1347,7 @@ export const PlayerController: React.FC = () => {
             playerTelemetry.maxArmor = newMax;
             playerTelemetry.armor = Math.max(playerTelemetry.armor, Math.round(newMax * 0.75));
           }
+          brRuntime.lootCollected += 1;
           audioEngine.playPickup();
           store.pushNotification({
             title: eqDef.name.toUpperCase(),
@@ -1230,6 +1377,7 @@ export const PlayerController: React.FC = () => {
               item.amount = qty - taken;
             }
             combatRuntime.lootDirty = true;
+            brRuntime.lootCollected += 1;
             audioEngine.playPickup();
             store.pushNotification({
               title: `${def.name}${taken > 1 ? ` ×${taken}` : ''}`,
@@ -1285,15 +1433,17 @@ export const PlayerController: React.FC = () => {
     const effectiveYaw = cam.yaw + cam.recoilYawOffset;
     const effectivePitch = Math.max(-1.15, Math.min(0.88, cam.pitch + cam.recoilPitchOffset));
 
-    if (mode === 'title') {
+    if (mode === 'title' || mode === 'countdown') {
+      const cdFrac = mode === 'countdown' ? Math.max(0, brRuntime.countdownRemaining / 4.0) : 1.0;
       cam.titleOrbitAngle += dt * 0.14;
-      const dist = 5.4;
-      const orbitYaw = 0.55 + Math.sin(cam.titleOrbitAngle) * 0.48;
+      const dist = mode === 'countdown' ? 4.8 + cdFrac * 18.0 : 5.4;
+      const heightOff = mode === 'countdown' ? 2.4 + cdFrac * 16.0 : 2.15 + Math.sin(cam.titleOrbitAngle * 0.7) * 0.18;
+      const orbitYaw = mode === 'countdown' ? cdFrac * 0.9 : 0.55 + Math.sin(cam.titleOrbitAngle) * 0.48;
       const rawCamX = p.x + Math.sin(orbitYaw) * dist;
-      const rawCamY = p.y + 2.15 + Math.sin(cam.titleOrbitAngle * 0.7) * 0.18;
+      const rawCamY = p.y + heightOff;
       const rawCamZ = p.z + Math.cos(orbitYaw) * dist;
-      cam.smoothPos.lerp(new THREE.Vector3(rawCamX, rawCamY, rawCamZ), 1 - Math.exp(-4 * dt));
-      cam.smoothLook.lerp(new THREE.Vector3(p.x + 0.5, p.y + 1.48, p.z - 5.2), 1 - Math.exp(-4 * dt));
+      cam.smoothPos.lerp(new THREE.Vector3(rawCamX, rawCamY, rawCamZ), 1 - Math.exp(-5 * dt));
+      cam.smoothLook.lerp(new THREE.Vector3(p.x + 0.35, p.y + 1.5, p.z - (mode === 'title' ? 5.2 : 1.8)), 1 - Math.exp(-6 * dt));
       camera.position.copy(cam.smoothPos);
       camera.lookAt(cam.smoothLook);
     } else {

@@ -1,10 +1,12 @@
 import React, { Component, ErrorInfo, ReactNode } from 'react';
 import { Canvas } from '@react-three/fiber';
 import * as THREE from 'three';
+import { BattleRoyaleWorld } from './components/BattleRoyaleWorld';
 import { CombatWorld } from './components/CombatWorld';
 import { GameHud } from './components/GameHud';
 import { InventoryPanel } from './components/InventoryPanel';
 import { IronIsleWorld } from './components/IronIsleWorld';
+import { MatchResultsOverlay } from './components/MatchResultsOverlay';
 import { OverlayMenus } from './components/OverlayMenus';
 import { PlayerController } from './components/PlayerController';
 import { useGameStore } from './store/gameStore';
@@ -73,6 +75,7 @@ export function App() {
         >
           <IronIsleWorld />
           <CombatWorld />
+          <BattleRoyaleWorld />
           <PlayerController />
         </Canvas>
       </SceneErrorBoundary>
@@ -80,6 +83,7 @@ export function App() {
       <GameHud />
       <InventoryPanel />
       <OverlayMenus />
+      <MatchResultsOverlay />
     </div>
   );
 }

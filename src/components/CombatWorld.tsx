@@ -6,7 +6,7 @@ import { CombatTarget, createInitialTargets } from '../game/combatEngine';
 import { EQUIPMENT_ITEMS, RARITY_META, WorldLootItem } from '../game/lootSystem';
 import { createWeaponModel } from '../game/weaponModels';
 import { getWorldData } from '../game/worldData';
-import { combatRuntime, playerTelemetry, useGameStore } from '../store/gameStore';
+import { brRuntime, combatRuntime, playerTelemetry, useGameStore } from '../store/gameStore';
 import { WeaponId } from '../types/game';
 
 /** Sculpted rotating 3D weapon pickup mesh */
@@ -245,9 +245,9 @@ const SentinelTargetMesh: React.FC<{ target: CombatTarget }> = ({ target }) => {
       }
     }
 
-    // Gentle tactical defense pulse when player actively plays within 17m (lets players test armor/healing live!)
+    // Gentle defense pulse only in free-play (disabled during BR match so AI operatives lead combat)
     const mode = useGameStore.getState().mode;
-    if (mode === 'playing') {
+    if (mode === 'playing' && !brRuntime.active) {
       const dist = Math.hypot(playerTelemetry.x - target.x, playerTelemetry.z - target.z);
       if (dist < 17 && dist > 1.5 && (target.health < target.maxHealth || dist < 11)) {
         fireTimerRef.current -= dt;

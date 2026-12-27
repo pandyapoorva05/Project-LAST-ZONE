@@ -34,6 +34,7 @@ export interface CombatRayHit {
   normal: THREE.Vector3;
   kind: 'concrete' | 'metal' | 'dirt' | 'target_body' | 'target_head';
   targetId?: string;
+  botId?: string;
 }
 
 /** Ray-vs-OBB slab intersection returning hit distance + local normal */
@@ -205,6 +206,17 @@ export function castCombatRay(
   maxRange: number,
   world: WorldData,
   targets: CombatTarget[],
+  bots?: Array<{
+    id: string;
+    alive: boolean;
+    x: number;
+    y: number;
+    z: number;
+    bodyRadius: number;
+    bodyHeight: number;
+    headOffsetY: number;
+    headRadius: number;
+  }>,
 ): CombatRayHit | null {
   const ox = origin.x;
   const oy = origin.y;
@@ -217,7 +229,43 @@ export function castCombatRay(
   let bestNormal = new THREE.Vector3(0, 1, 0);
   let bestKind: CombatRayHit['kind'] = 'concrete';
   let bestTargetId: string | undefined;
+  let bestBotId: string | undefined;
   let found = false;
+
+  // 0. AI Battle Royale Operatives (head + torso hitboxes)
+  if (bots) {
+    for (let i = 0; i < bots.length; i++) {
+      const bt = bots[i];
+      if (!bt.alive) continue;
+      const headY = bt.y + bt.headOffsetY;
+      const tHead = intersectRaySphere(ox, oy, oz, dx, dy, dz, bestT, bt.x, headY, bt.z, bt.headRadius);
+      if (tHead !== null && tHead < bestT) {
+        bestT = tHead;
+        bestKind = 'target_head';
+        bestBotId = bt.id;
+        bestTargetId = undefined;
+        bestNormal.set(ox + dx * tHead - bt.x, oy + dy * tHead - headY, oz + dz * tHead - bt.z).normalize();
+        found = true;
+      }
+      const tBody = intersectRayCylinder(ox, oy, oz, dx, dy, dz, bestT, {
+        x: bt.x,
+        z: bt.z,
+        yMin: bt.y + 0.12,
+        yMax: bt.y + bt.bodyHeight,
+        radius: bt.bodyRadius,
+        blocksCamera: false,
+        surface: 'METAL',
+      });
+      if (tBody !== null && tBody.t < bestT) {
+        bestT = tBody.t;
+        bestKind = 'target_body';
+        bestBotId = bt.id;
+        bestTargetId = undefined;
+        bestNormal.set(tBody.nx, tBody.ny, tBody.nz);
+        found = true;
+      }
+    }
+  }
 
   // 1. Dynamic combat targets (head hitbox prioritized slightly before body)
   for (let i = 0; i < targets.length; i++) {
@@ -231,6 +279,7 @@ export function castCombatRay(
       bestT = tHead;
       bestKind = 'target_head';
       bestTargetId = tg.id;
+      bestBotId = undefined;
       bestNormal.set(
         ox + dx * tHead - tg.x,
         oy + dy * tHead - headY,
@@ -253,6 +302,7 @@ export function castCombatRay(
       bestT = tBody.t;
       bestKind = 'target_body';
       bestTargetId = tg.id;
+      bestBotId = undefined;
       bestNormal.set(tBody.nx, tBody.ny, tBody.nz);
       found = true;
     }
@@ -267,6 +317,7 @@ export function castCombatRay(
       bestNormal.set(hit.nx, hit.ny, hit.nz);
       bestKind = b.surface === 'METAL' ? 'metal' : b.surface === 'SAND' || b.surface === 'GRASS' ? 'dirt' : 'concrete';
       bestTargetId = undefined;
+      bestBotId = undefined;
       found = true;
     }
   }
@@ -280,6 +331,7 @@ export function castCombatRay(
       bestNormal.set(hit.nx, hit.ny, hit.nz);
       bestKind = c.surface === 'METAL' ? 'metal' : 'dirt';
       bestTargetId = undefined;
+      bestBotId = undefined;
       found = true;
     }
   }
@@ -298,6 +350,7 @@ export function castCombatRay(
       ).normalize();
       bestKind = 'concrete';
       bestTargetId = undefined;
+      bestBotId = undefined;
       found = true;
     }
   }
@@ -325,6 +378,7 @@ export function castCombatRay(
         bestNormal.set(0, 1, 0);
         bestKind = 'dirt';
         bestTargetId = undefined;
+        bestBotId = undefined;
         found = true;
       }
       break;
@@ -340,6 +394,7 @@ export function castCombatRay(
     normal: bestNormal,
     kind: bestKind,
     targetId: bestTargetId,
+    botId: bestBotId,
   };
 }
 

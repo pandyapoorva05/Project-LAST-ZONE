@@ -1,5 +1,7 @@
 import React from 'react';
 import { Crosshair, MapPin, Play, RotateCcw, Shield, SlidersHorizontal, User } from 'lucide-react';
+import { BotDifficulty } from '../types/game';
+import { DIFFICULTY_META } from '../game/matchSystem';
 import { OPERATIVE_SKINS } from '../data/catalog';
 import { audioEngine } from '../game/audio';
 import { useGameStore } from '../store/gameStore';
@@ -35,14 +37,30 @@ export const OverlayMenus: React.FC = () => {
   const updateSettings = useGameStore((s) => s.updateSettings);
   const requestTeleport = useGameStore((s) => s.requestTeleport);
   const enqueueInventoryAction = useGameStore((s) => s.enqueueInventoryAction);
+  const startBattleRoyaleMatch = useGameStore((s) => s.startBattleRoyaleMatch);
+  const countdown = useGameStore((s) => s.match.countdown);
 
-  if (mode === 'playing' || mode === 'inventory') return null;
+  if (mode === 'playing' || mode === 'inventory' || mode === 'ended') return null;
 
   const handleDeploy = () => {
     audioEngine.playUiClick();
-    setMode('playing');
-    lockCanvasPointer();
+    startBattleRoyaleMatch();
   };
+
+  if (mode === 'countdown') {
+    const secs = Math.max(1, Math.ceil(countdown));
+    return (
+      <div className="countdown-overlay">
+        <div className="countdown-card tactical-panel tactical-clip">
+          <div className="countdown-kicker font-mono">IRON ISLE // BATTLE ROYALE DROP</div>
+          <div className="countdown-num font-display">{secs}</div>
+          <div className="countdown-sub font-mono">
+            {settings.botCount + 1} OPERATIVES · {DIFFICULTY_META[settings.botDifficulty].label.toUpperCase()} AI
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const handleResume = () => {
     audioEngine.playUiClick();
@@ -107,11 +125,48 @@ export const OverlayMenus: React.FC = () => {
             </div>
           </div>
 
+          {/* Battle Royale Match Setup (Difficulty & Opponent Count 10-15) */}
+          <div className="overlay-section">
+            <div className="overlay-label">
+              <Shield size={12} /> AI DIFFICULTY &amp; OPPONENTS ({settings.botCount} AI)
+            </div>
+            <div className="seg-group">
+              {(['recruit', 'operator', 'veteran'] as BotDifficulty[]).map((diff) => (
+                <button
+                  key={diff}
+                  type="button"
+                  className={`seg-btn ${settings.botDifficulty === diff ? 'active' : ''}`}
+                  onClick={() => {
+                    audioEngine.playUiClick();
+                    updateSettings({ botDifficulty: diff });
+                  }}
+                >
+                  {DIFFICULTY_META[diff].label.toUpperCase()}
+                </button>
+              ))}
+            </div>
+            <div className="br-bot-slider">
+              <input
+                type="range"
+                min={10}
+                max={15}
+                step={1}
+                value={settings.botCount}
+                onChange={(e) => updateSettings({ botCount: parseInt(e.target.value, 10) })}
+                className="tactical-slider"
+                style={{ width: '100%' }}
+              />
+              <span className="font-mono br-bot-hint">
+                {settings.botCount + 1} TOTAL SURVIVORS — {DIFFICULTY_META[settings.botDifficulty].desc}
+              </span>
+            </div>
+          </div>
+
           {/* Primary Deploy CTA */}
           <div className="overlay-cta-row">
             <button type="button" className="btn-deploy tactical-clip deploy-btn" onClick={handleDeploy}>
               <Play size={18} fill="currentColor" />
-              <span>DEPLOY TO IRON ISLE</span>
+              <span>START BATTLE ROYALE</span>
             </button>
           </div>
 

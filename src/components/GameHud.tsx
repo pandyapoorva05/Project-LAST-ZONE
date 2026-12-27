@@ -23,8 +23,9 @@ import {
   getTerrainHeight,
 } from '../data/islandLayout';
 import { RARITY_META, STACK_ITEMS, StackItemId } from '../game/lootSystem';
+import { formatClock } from '../game/matchSystem';
 import { getWorldData } from '../game/worldData';
-import { combatRuntime, playerTelemetry, useGameStore } from '../store/gameStore';
+import { brRuntime, combatRuntime, playerTelemetry, useGameStore } from '../store/gameStore';
 
 const MAP_SIZE = 186;
 
@@ -201,23 +202,99 @@ const MiniMap: React.FC = () => {
           ctx.stroke();
         }
 
-        // Draw active patrol sentinel dots (brightened + ringed during Recon Beacon scan!)
-        for (let i = 0; i < combatRuntime.targets.length; i++) {
-          const tg = combatRuntime.targets[i];
-          if (!tg.alive || tg.kind !== 'sentinel') continue;
-          const tx = ((tg.x - worldMin) / span) * MAP_SIZE;
-          const ty = ((tg.z - worldMin) / span) * MAP_SIZE;
-          if (reconActive) {
-            ctx.strokeStyle = 'rgba(255, 82, 71, 0.78)';
-            ctx.lineWidth = 1.2;
+        // Battle Royale Safe-Zone Overlay on Mini-Map
+        if (brRuntime.active) {
+          const z = brRuntime.zoneRuntime.state;
+          const zx = ((z.centerX - worldMin) / span) * MAP_SIZE;
+          const zy = ((z.centerZ - worldMin) / span) * MAP_SIZE;
+          const zr = Math.max(0, (z.radius / span) * MAP_SIZE);
+
+          // Shaded crimson hazard outside current circle (even-odd mask)
+          ctx.save();
+          ctx.fillStyle = 'rgba(184, 48, 42, 0.28)';
+          ctx.beginPath();
+          ctx.rect(0, 0, MAP_SIZE, MAP_SIZE);
+          if (zr > 0.5) {
+            ctx.arc(zx, zy, zr, 0, Math.PI * 2, true);
+          }
+          ctx.fill('evenodd');
+          ctx.restore();
+
+          // Current zone border
+          if (zr > 0.5) {
+            ctx.strokeStyle = 'rgba(232, 92, 74, 0.92)';
+            ctx.lineWidth = 1.6;
             ctx.beginPath();
-            ctx.arc(tx, ty, 5.2, 0, Math.PI * 2);
+            ctx.arc(zx, zy, zr, 0, Math.PI * 2);
             ctx.stroke();
           }
-          ctx.fillStyle = reconActive ? '#ff4a42' : '#d94d4d';
-          ctx.beginPath();
-          ctx.arc(tx, ty, reconActive ? 2.8 : 2.1, 0, Math.PI * 2);
-          ctx.fill();
+
+          // Next target safe-zone dashed white/sand ring
+          const tx = ((z.targetCenterX - worldMin) / span) * MAP_SIZE;
+          const ty = ((z.targetCenterZ - worldMin) / span) * MAP_SIZE;
+          const tr = Math.max(0, (z.targetRadius / span) * MAP_SIZE);
+          if (tr > 0.5) {
+            ctx.save();
+            ctx.setLineDash([4, 3]);
+            ctx.strokeStyle = 'rgba(238, 232, 210, 0.88)';
+            ctx.lineWidth = 1.25;
+            ctx.beginPath();
+            ctx.arc(tx, ty, tr, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
+          }
+
+          // Guide line from player to next safe circle when outside
+          const pDistNext = Math.hypot(playerTelemetry.x - z.targetCenterX, playerTelemetry.z - z.targetCenterZ);
+          if (pDistNext > z.targetRadius + 1) {
+            const pxx = ((playerTelemetry.x - worldMin) / span) * MAP_SIZE;
+            const pyy = ((playerTelemetry.z - worldMin) / span) * MAP_SIZE;
+            ctx.save();
+            ctx.setLineDash([2, 2]);
+            ctx.strokeStyle = 'rgba(238, 232, 210, 0.65)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(pxx, pyy);
+            ctx.lineTo(tx, ty);
+            ctx.stroke();
+            ctx.restore();
+          }
+
+          // Reveal nearby or recon-pinged AI operative bots on mini-map
+          for (let i = 0; i < brRuntime.bots.length; i++) {
+            const bt = brRuntime.bots[i];
+            if (!bt.alive) continue;
+            const distP = Math.hypot(bt.x - playerTelemetry.x, bt.z - playerTelemetry.z);
+            const showDot = reconActive || bt.fsm === 'engage' || distP < 28;
+            if (!showDot) continue;
+            const bx = ((bt.x - worldMin) / span) * MAP_SIZE;
+            const by = ((bt.z - worldMin) / span) * MAP_SIZE;
+            if (reconActive) {
+              ctx.strokeStyle = 'rgba(255, 82, 71, 0.8)';
+              ctx.lineWidth = 1.1;
+              ctx.beginPath();
+              ctx.arc(bx, by, 4.6, 0, Math.PI * 2);
+              ctx.stroke();
+            }
+            ctx.fillStyle = '#ff5447';
+            ctx.beginPath();
+            ctx.arc(bx, by, reconActive ? 2.6 : 2.1, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+
+        // Draw active patrol sentinel dots (only when Recon or freeplay)
+        if (!brRuntime.active) {
+          for (let i = 0; i < combatRuntime.targets.length; i++) {
+            const tg = combatRuntime.targets[i];
+            if (!tg.alive || tg.kind !== 'sentinel') continue;
+            const tx = ((tg.x - worldMin) / span) * MAP_SIZE;
+            const ty = ((tg.z - worldMin) / span) * MAP_SIZE;
+            ctx.fillStyle = reconActive ? '#ff4a42' : '#d94d4d';
+            ctx.beginPath();
+            ctx.arc(tx, ty, reconActive ? 2.8 : 2.1, 0, Math.PI * 2);
+            ctx.fill();
+          }
         }
 
         const px = ((playerTelemetry.x - worldMin) / span) * MAP_SIZE;
@@ -292,6 +369,7 @@ export const GameHud: React.FC = () => {
   const hud = useGameStore((s) => s.hud);
   const combat = useGameStore((s) => s.combat);
   const inv = useGameStore((s) => s.inventory);
+  const match = useGameStore((s) => s.match);
   const notifications = useGameStore((s) => s.notifications);
   const fps = useGameStore((s) => s.fps);
   const showFps = useGameStore((s) => s.settings.showFps);
@@ -451,7 +529,7 @@ export const GameHud: React.FC = () => {
         </div>
       )}
 
-      {/* Top-center Compass Bar */}
+      {/* Top-center Compass + Battle Royale Match & Zone Bar */}
       <div className="hud-compass-wrap">
         <div className="tactical-panel tactical-clip-sm hud-compass-bar">
           <Compass size={14} color="#c2b294" />
@@ -464,6 +542,29 @@ export const GameHud: React.FC = () => {
           </div>
           <span className="hud-compass-tag font-mono">IRON ISLE</span>
         </div>
+
+        {match.active && (
+          <div className={`match-bar tactical-panel tactical-clip-sm font-mono ${match.zone.shrinking ? 'shrinking' : ''}`}>
+            <span className="mb-alive">
+              <strong>{match.aliveCount}</strong> ALIVE
+            </span>
+            <span className="mb-sep">|</span>
+            <span className="mb-kills">
+              <strong>{match.playerKills}</strong> KILLS
+            </span>
+            <span className="mb-sep">|</span>
+            <span className="mb-zone">
+              P{match.zone.phase} {match.zone.shrinking ? 'SHRINK' : 'SAFE'} {formatClock(match.zone.timer)}
+            </span>
+          </div>
+        )}
+
+        {match.active && match.outsideZone && (
+          <div className="zone-warning zone-pulse font-mono">
+            OUTSIDE SAFE ZONE — TAKING {match.zone.damagePerSec} DMG/S
+          </div>
+        )}
+
         {!pointerLocked && (
           <div className="hud-pointer-hint font-mono">
             Click to lock aim · [TAB] Inventory · [E] Loot
@@ -477,7 +578,9 @@ export const GameHud: React.FC = () => {
           <div className="hud-phase-title font-display">
             PROJECT: <span className="hud-accent">LAST ZONE</span>
           </div>
-          <div className="hud-phase-sub font-mono">PHASE 3 // LOOT &amp; INVENTORY</div>
+          <div className="hud-phase-sub font-mono">
+            {match.active ? `BATTLE ROYALE // ${match.totalSurvivors} OPERATIVES` : 'PHASE 4 // BATTLE ROYALE'}
+          </div>
         </div>
 
         {/* Toast Pickup & Healing Notifications */}
@@ -497,21 +600,38 @@ export const GameHud: React.FC = () => {
         </div>
       </div>
 
-      {/* Top-right Combat Score, Telemetry & FPS */}
-      <div className="hud-telemetry tactical-panel tactical-clip-sm font-mono">
-        <span className="hud-stat">
-          <Target size={12} color="#d94141" />
-          <span>{combat.targetsEliminated}</span>
-        </span>
-        <span className="hud-stat hud-divider">
-          <Crosshair size={12} color="#c2b294" />
-          <span>{combat.shotsHit}/{combat.shotsFired}</span>
-        </span>
-        <span className="hud-divider">
-          <span className="hud-dim">XYZ </span>
-          {Math.round(hud.x)}/{Math.round(hud.y)}/{Math.round(hud.z)}
-        </span>
-        {showFps && <span className="hud-fps">{fps} FPS</span>}
+      {/* Top-right Combat Score, Telemetry, FPS & Live Kill Feed */}
+      <div className="hud-top-right-stack">
+        <div className="hud-telemetry-bar tactical-panel tactical-clip-sm font-mono">
+          <span className="hud-stat">
+            <Target size={12} color="#d94141" />
+            <span>{combat.targetsEliminated}</span>
+          </span>
+          <span className="hud-stat hud-divider">
+            <Crosshair size={12} color="#c2b294" />
+            <span>{combat.shotsHit}/{combat.shotsFired}</span>
+          </span>
+          <span className="hud-divider">
+            <span className="hud-dim">XYZ </span>
+            {Math.round(hud.x)}/{Math.round(hud.y)}/{Math.round(hud.z)}
+          </span>
+          {showFps && <span className="hud-fps">{fps} FPS</span>}
+        </div>
+
+        {match.killFeed.length > 0 && (
+          <div className="killfeed-stack font-mono">
+            {match.killFeed.map((kf) => (
+              <div
+                key={kf.id}
+                className={`kill-feed-item killfeed-row tactical-panel ${kf.isPlayerInvolved ? 'player' : ''}`}
+              >
+                <span className="kf-killer">{kf.killer}</span>
+                <span className="kf-wpn">[{kf.weapon}{kf.headshot ? ' ★' : ''}]</span>
+                <span className="kf-victim">{kf.victim}</span>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Bottom-left Quick-Use Supplies + Health / Armor / Stamina Card */}

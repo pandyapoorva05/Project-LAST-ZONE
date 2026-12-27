@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { WEAPONS } from '../data/catalog';
+import { AiBot } from '../game/aiBots';
 import { CombatTarget } from '../game/combatEngine';
 import {
   EquippedGearState,
@@ -13,11 +14,28 @@ import {
   getBackpackUsed,
   getMaxArmor,
 } from '../game/lootSystem';
-import { AmmoType, GameSettings, WeaponId } from '../types/game';
+import { InternalZoneRuntime, createInitialZone } from '../game/matchSystem';
+import { AmmoType, GameSettings, KillFeedEntry, MatchResult, WeaponId, ZoneState } from '../types/game';
 
 export type PlayerStance = 'standing' | 'crouching' | 'airborne';
 export type PlayerMoveState = 'idle' | 'walking' | 'running' | 'sprinting' | 'crouching' | 'jumping';
-export type AppMode = 'title' | 'playing' | 'paused' | 'inventory';
+export type AppMode = 'title' | 'countdown' | 'playing' | 'paused' | 'inventory' | 'ended';
+
+export interface MatchHudState {
+  active: boolean;
+  countdown: number;
+  elapsedTime: number;
+  totalSurvivors: number;
+  aliveCount: number;
+  playerKills: number;
+  playerDamageDealt: number;
+  playerHeadshots: number;
+  lootCollected: number;
+  outsideZone: boolean;
+  zone: ZoneState;
+  killFeed: KillFeedEntry[];
+  result: MatchResult | null;
+}
 
 export interface WeaponSlotState {
   weaponId: WeaponId;
@@ -221,6 +239,27 @@ export const combatRuntime = {
   muzzleFlashColor: '#f5c77e',
 };
 
+/** Mutable live Battle Royale match runtime (read at 60Hz by BattleRoyaleWorld & PlayerController) */
+export const brRuntime = {
+  bots: [] as AiBot[],
+  zoneRuntime: createInitialZone() as InternalZoneRuntime,
+  active: false,
+  countdownRemaining: 0,
+  elapsedTime: 0,
+  totalSurvivors: 13,
+  playerAlive: true,
+  playerKills: 0,
+  playerDamageDealt: 0,
+  playerHeadshots: 0,
+  lootCollected: 0,
+  lastKillerName: 'UNKNOWN',
+  resetRequested: false,
+  zoneWarnedShrink: false,
+  nextKillId: 1,
+};
+
+const initialZoneState: ZoneState = { ...brRuntime.zoneRuntime.state };
+
 const DEFAULT_SETTINGS: GameSettings = {
   mouseSensitivity: 1.0,
   fov: 62,
@@ -245,6 +284,7 @@ interface GameStoreState {
   hud: PlayerHudState;
   combat: CombatHudState;
   inventory: InventoryHudState;
+  match: MatchHudState;
   notifications: ToastNotification[];
   setMode: (mode: AppMode) => void;
   setPointerLocked: (locked: boolean) => void;
@@ -254,8 +294,12 @@ interface GameStoreState {
   updateHud: (partial: Partial<PlayerHudState>) => void;
   updateCombat: (partial: Partial<CombatHudState>) => void;
   updateInventory: (partial: Partial<InventoryHudState>) => void;
+  updateMatch: (partial: Partial<MatchHudState>) => void;
+  pushKillFeed: (entry: Omit<KillFeedEntry, 'id' | 'timestamp'>) => void;
   pushNotification: (n: Omit<ToastNotification, 'id' | 'createdAt'>) => void;
   pruneNotifications: () => void;
+  startBattleRoyaleMatch: () => void;
+  finishMatch: (result: MatchResult) => void;
   requestTeleport: (x: number, z: number, yaw?: number) => void;
   requestSlotSwitch: (slot: 0 | 1 | 2) => void;
   enqueueInventoryAction: (action: InventoryActionRequest) => void;
@@ -328,6 +372,21 @@ export const useGameStore = create<GameStoreState>((set) => ({
     staminaBoostRemaining: 0,
     lootSeed: initialLootGen.seed,
   },
+  match: {
+    active: false,
+    countdown: 0,
+    elapsedTime: 0,
+    totalSurvivors: 13,
+    aliveCount: 13,
+    playerKills: 0,
+    playerDamageDealt: 0,
+    playerHeadshots: 0,
+    lootCollected: 0,
+    outsideZone: false,
+    zone: initialZoneState,
+    killFeed: [],
+    result: null,
+  },
   setMode: (mode) => set({ mode }),
   setPointerLocked: (pointerLocked) => set({ pointerLocked }),
   setSelectedSkinId: (selectedSkinId) => set({ selectedSkinId }),
@@ -348,6 +407,74 @@ export const useGameStore = create<GameStoreState>((set) => ({
     set((state) => ({
       inventory: { ...state.inventory, ...partial },
     })),
+  updateMatch: (partial) =>
+    set((state) => ({
+      match: { ...state.match, ...partial },
+    })),
+  pushKillFeed: (entry) =>
+    set((state) => {
+      const kf: KillFeedEntry = {
+        ...entry,
+        id: `kf_${brRuntime.nextKillId++}`,
+        timestamp: performance.now(),
+      };
+      return {
+        match: {
+          ...state.match,
+          killFeed: [kf, ...state.match.killFeed].slice(0, 5),
+        },
+      };
+    }),
+  startBattleRoyaleMatch: () =>
+    set((state) => {
+      const botCount = Math.max(10, Math.min(15, state.settings.botCount));
+      const total = botCount + 1;
+      brRuntime.active = true;
+      brRuntime.countdownRemaining = 4.0;
+      brRuntime.elapsedTime = 0;
+      brRuntime.totalSurvivors = total;
+      brRuntime.playerAlive = true;
+      brRuntime.playerKills = 0;
+      brRuntime.playerDamageDealt = 0;
+      brRuntime.playerHeadshots = 0;
+      brRuntime.lootCollected = 0;
+      brRuntime.lastKillerName = 'UNKNOWN';
+      brRuntime.zoneRuntime = createInitialZone();
+      brRuntime.zoneWarnedShrink = false;
+      brRuntime.resetRequested = true;
+
+      return {
+        mode: 'countdown',
+        notifications: [],
+        match: {
+          active: true,
+          countdown: 4.0,
+          elapsedTime: 0,
+          totalSurvivors: total,
+          aliveCount: total,
+          playerKills: 0,
+          playerDamageDealt: 0,
+          playerHeadshots: 0,
+          lootCollected: 0,
+          outsideZone: false,
+          zone: { ...brRuntime.zoneRuntime.state },
+          killFeed: [],
+          result: null,
+        },
+      };
+    }),
+  finishMatch: (result) => {
+    brRuntime.active = false;
+    if (document.pointerLockElement) document.exitPointerLock();
+    set((state) => ({
+      mode: 'ended',
+      match: {
+        ...state.match,
+        active: false,
+        result,
+      },
+    }));
+  },
   pushNotification: (n) =>
     set((state) => {
       const entry: ToastNotification = {
