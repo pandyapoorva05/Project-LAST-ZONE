@@ -64,7 +64,7 @@ export const OverlayMenus: React.FC = () => {
         <div className="overlay-title-content">
           <div className="overlay-kicker">
             <Crosshair size={13} />
-            <span>IRON ISLE // PHASE 1 PROTOTYPE</span>
+            <span>IRON ISLE // PHASE 2 COMBAT PROTOTYPE</span>
           </div>
 
           <h1 className="overlay-headline font-display">
@@ -117,11 +117,14 @@ export const OverlayMenus: React.FC = () => {
           {/* Controls Summary */}
           <div className="controls-legend tactical-panel tactical-clip-sm">
             <span><kbd>WASD</kbd> Move</span>
+            <span><kbd>LMB</kbd> Fire</span>
+            <span><kbd>RMB / Q</kbd> Aim</span>
+            <span><kbd>R</kbd> Reload</span>
+            <span><kbd>1-3</kbd> Switch</span>
+            <span><kbd>E</kbd> Pickup</span>
             <span><kbd>SHIFT</kbd> Sprint</span>
             <span><kbd>CTRL / C</kbd> Crouch</span>
-            <span><kbd>ALT / CAPS</kbd> Walk</span>
             <span><kbd>SPACE</kbd> Jump</span>
-            <span><kbd>MOUSE</kbd> Look</span>
             <span><kbd>ESC</kbd> Pause</span>
           </div>
         </div>

@@ -75,6 +75,7 @@ export interface WorldRamp {
 
 export interface WorldCylinder {
   x: number;
+  z: number;
   yBottom: number;
   yTop: number;
   radiusTop: number;
@@ -483,6 +484,7 @@ function buildWorldData(): WorldData {
   const addBarrel = (x: number, baseY: number, z: number, mat: MaterialTag = 'barrel_red') => {
     cylinders.push({
       x,
+      z,
       yBottom: baseY,
       yTop: baseY + 0.98,
       radiusTop: 0.31,
@@ -514,6 +516,7 @@ function buildWorldData(): WorldData {
   const addLightPole = (x: number, baseY: number, z: number, height = 8.2) => {
     cylinders.push({
       x,
+      z,
       yBottom: baseY,
       yTop: baseY + height,
       radiusTop: 0.1,
@@ -634,6 +637,7 @@ function buildWorldData(): WorldData {
       for (const pxOff of [-width * 0.34, width * 0.34]) {
         cylinders.push({
           x: cx + pxOff,
+          z: cz + pzOff,
           yBottom: -3.2,
           yTop: deckY - 0.52,
           radiusTop: 0.68,
@@ -798,6 +802,7 @@ function buildWorldData(): WorldData {
   const radarPosition: [number, number, number] = [ax - 2, ay + 5.3, az - 13];
   cylinders.push({
     x: radarPosition[0],
+    z: radarPosition[2],
     yBottom: ay + 5.0,
     yTop: ay + 6.9,
     radiusTop: 0.35,
@@ -1059,6 +1064,7 @@ function buildWorldData(): WorldData {
   // Tall radio communications mast with beacon
   cylinders.push({
     x: bx + 9,
+    z: bz - 2,
     yBottom: by - 0.5,
     yTop: by + 22,
     radiusTop: 0.14,
@@ -1114,6 +1120,7 @@ function buildWorldData(): WorldData {
   for (let i = 0; i < 4; i++) {
     cylinders.push({
       x: sx - 1.2 + i * 0.78,
+      z: sz + 1.0,
       yBottom: my + 0.05,
       yTop: my + 0.8,
       radiusTop: 0.36,
@@ -1167,6 +1174,7 @@ function buildWorldData(): WorldData {
       const by2 = getTerrainHeight(bx2, z);
       cylinders.push({
         x: bx2,
+        z,
         yBottom: by2 - 0.15,
         yTop: by2 + 0.95,
         radiusTop: 0.08,

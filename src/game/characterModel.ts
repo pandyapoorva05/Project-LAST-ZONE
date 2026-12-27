@@ -1,6 +1,7 @@
 import * as THREE from 'three';
-import { OperativeSkin } from '../types/game';
+import { OperativeSkin, WeaponId } from '../types/game';
 import { PlayerMoveState } from '../store/gameStore';
+import { WeaponMeshRig, createWeaponModel } from './weaponModels';
 
 export interface CharacterRig {
   root: THREE.Group;
@@ -19,6 +20,7 @@ export interface CharacterRig {
   rightHip: THREE.Group;
   rightKnee: THREE.Group;
   rightAnkle: THREE.Group;
+  weaponMount: THREE.Group;
   materials: {
     uniform: THREE.MeshStandardMaterial;
     vest: THREE.MeshStandardMaterial;
@@ -39,8 +41,17 @@ export interface CharacterRig {
     airBlend: number;
     landSquash: number;
     idleTime: number;
+    aimBlend: number;
+    fireRecoil: number;
+    flashTimer: number;
+    currentWeaponId: WeaponId;
   };
   applySkin: (skin: OperativeSkin) => void;
+  equipWeapon: (weaponId: WeaponId) => void;
+  triggerMuzzleFlash: () => void;
+  syncWeaponFx: (reloadProgress: number, reloading: boolean) => void;
+  getMuzzleWorldPosition: (out: THREE.Vector3) => THREE.Vector3;
+  getMuzzleAccentColor: () => string;
   dispose: () => void;
 }
 
@@ -403,73 +414,20 @@ export function createOperativeRig(initialSkin: OperativeSkin): CharacterRig {
   const leftArm = createArm(-1);
   const rightArm = createArm(1);
 
-  // ---------------- SCULPTED K-14 CARBINE (attached to right hand/low-ready) ----------------
+  // ---------------- DYNAMIC FICTIONAL WEAPON MOUNT ----------------
   const riflePivot = new THREE.Group();
   riflePivot.position.set(-0.02, -0.255, -0.02);
   // Undo shoulder+elbow pitch (~1.40 rad) so riflePivot local axes align horizontally facing -Z
   riflePivot.rotation.set(-1.48, 0, 0);
   rightArm.elbow.add(riflePivot);
 
-  const rifle = new THREE.Group();
-  rifle.name = 'K14Carbine';
-  // Slight tactical cant inboard toward left support hand (low-ready carry)
-  rifle.rotation.set(-0.08, 0.28, 0.06);
-  riflePivot.add(rifle);
+  const weaponMount = new THREE.Group();
+  weaponMount.name = 'WeaponMount';
+  weaponMount.rotation.set(-0.08, 0.28, 0.06);
+  riflePivot.add(weaponMount);
 
-  // Receiver (sleek chamfered cylinder/capsule profile)
-  const receiver = new THREE.Mesh(trackGeo(new THREE.CapsuleGeometry(0.028, 0.24, 5, 8)), matGunMetal);
-  receiver.rotation.x = Math.PI * 0.5;
-  receiver.scale.set(0.75, 1, 1.15);
-  receiver.position.set(0, 0, -0.12);
-  rifle.add(receiver);
-
-  // Handguard rail shroud
-  const handguard = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.024, 0.026, 0.24, 8)), matGunPolymer);
-  handguard.rotation.x = Math.PI * 0.5;
-  handguard.scale.set(0.85, 1, 1.05);
-  handguard.position.set(0, 0.004, -0.34);
-  rifle.add(handguard);
-
-  // Tapered steel barrel + muzzle suppressor
-  const barrel = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.009, 0.011, 0.26, 8)), matGunMetal);
-  barrel.rotation.x = Math.PI * 0.5;
-  barrel.position.set(0, 0.006, -0.52);
-  rifle.add(barrel);
-
-  const suppressor = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.016, 0.016, 0.11, 10)), matGunPolymer);
-  suppressor.rotation.x = Math.PI * 0.5;
-  suppressor.position.set(0, 0.006, -0.66);
-  rifle.add(suppressor);
-
-  // Collapsible tactical stock
-  const stockTube = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.013, 0.014, 0.19, 8)), matGunMetal);
-  stockTube.rotation.x = Math.PI * 0.5;
-  stockTube.position.set(0, 0.008, 0.09);
-  rifle.add(stockTube);
-  const buttPad = new THREE.Mesh(trackGeo(new THREE.CapsuleGeometry(0.022, 0.068, 4, 8)), matGunPolymer);
-  buttPad.scale.set(0.7, 1, 0.9);
-  buttPad.position.set(0, -0.008, 0.19);
-  rifle.add(buttPad);
-
-  // Curved magazine
-  const magMesh = new THREE.Mesh(trackGeo(new THREE.CapsuleGeometry(0.018, 0.105, 4, 8)), matGunPolymer);
-  magMesh.rotation.x = -0.22;
-  magMesh.scale.set(0.78, 1, 1.35);
-  magMesh.position.set(0, -0.085, -0.175);
-  rifle.add(magMesh);
-
-  // Angled pistol grip
-  const grip = new THREE.Mesh(trackGeo(new THREE.CapsuleGeometry(0.016, 0.072, 4, 8)), matGunPolymer);
-  grip.rotation.x = 0.28;
-  grip.scale.set(0.8, 1, 1.1);
-  grip.position.set(0, -0.062, -0.045);
-  rifle.add(grip);
-
-  // Holo optic on top rail
-  const opticMount = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.018, 0.02, 0.068, 8)), matGunMetal);
-  opticMount.rotation.x = Math.PI * 0.5;
-  opticMount.position.set(0, 0.048, -0.13);
-  rifle.add(opticMount);
+  let activeWeaponRig: WeaponMeshRig = createWeaponModel('k14_ar');
+  weaponMount.add(activeWeaponRig.group);
 
   // ---------------- LEGS ----------------
   const createLeg = (side: -1 | 1) => {
@@ -540,6 +498,10 @@ export function createOperativeRig(initialSkin: OperativeSkin): CharacterRig {
     airBlend: 0,
     landSquash: 0,
     idleTime: 0,
+    aimBlend: 0,
+    fireRecoil: 0,
+    flashTimer: 0,
+    currentWeaponId: 'k14_ar' as WeaponId,
   };
 
   const applySkin = (skin: OperativeSkin) => {
@@ -553,7 +515,43 @@ export function createOperativeRig(initialSkin: OperativeSkin): CharacterRig {
     matSkin.color.set(skin.colors.skin);
   };
 
+  const equipWeapon = (weaponId: WeaponId) => {
+    if (animState.currentWeaponId === weaponId) return;
+    weaponMount.remove(activeWeaponRig.group);
+    activeWeaponRig.dispose();
+    activeWeaponRig = createWeaponModel(weaponId);
+    weaponMount.add(activeWeaponRig.group);
+    animState.currentWeaponId = weaponId;
+  };
+
+  const triggerMuzzleFlash = () => {
+    animState.fireRecoil = Math.min(1.3, animState.fireRecoil + 0.92);
+    animState.flashTimer = 0.055;
+    activeWeaponRig.flashMesh.visible = true;
+    activeWeaponRig.flashMesh.rotation.z = Math.random() * Math.PI * 2;
+  };
+
+  const syncWeaponFx = (reloadProgress: number, reloading: boolean) => {
+    if (animState.flashTimer <= 0) {
+      activeWeaponRig.flashMesh.visible = false;
+    }
+    if (activeWeaponRig.magMesh) {
+      const magDrop = reloading
+        ? Math.sin(Math.max(0, Math.min(1, (reloadProgress - 0.14) / 0.68)) * Math.PI)
+        : 0;
+      activeWeaponRig.magMesh.position.y = activeWeaponRig.magRestY - magDrop * 0.14;
+    }
+  };
+
+  const getMuzzleWorldPosition = (out: THREE.Vector3): THREE.Vector3 => {
+    activeWeaponRig.muzzle.getWorldPosition(out);
+    return out;
+  };
+
+  const getMuzzleAccentColor = () => activeWeaponRig.accentColor;
+
   const dispose = () => {
+    activeWeaponRig.dispose();
     disposables.forEach((d) => d.dispose());
   };
 
@@ -574,6 +572,7 @@ export function createOperativeRig(initialSkin: OperativeSkin): CharacterRig {
     rightHip: rightLeg.hip,
     rightKnee: rightLeg.knee,
     rightAnkle: rightLeg.ankle,
+    weaponMount,
     materials: {
       uniform: matUniform,
       vest: matVest,
@@ -586,6 +585,11 @@ export function createOperativeRig(initialSkin: OperativeSkin): CharacterRig {
     },
     animState,
     applySkin,
+    equipWeapon,
+    triggerMuzzleFlash,
+    syncWeaponFx,
+    getMuzzleWorldPosition,
+    getMuzzleAccentColor,
     dispose,
   };
 }
@@ -595,7 +599,8 @@ function damp(current: number, target: number, lambda: number, dt: number): numb
 }
 
 /**
- * Updates smooth procedural skeletal animations for idle, walk, run, sprint, crouch, jump, and landing.
+ * Updates smooth procedural skeletal & weapon animations for:
+ * idle, walk, run, sprint, crouch, jump, landing, aiming (ADS), firing recoil, reloading, and weapon switching.
  * Returns `footstep: boolean` when a foot plants on the ground so audio stays synced!
  */
 export function updateOperativeAnimation(
@@ -608,10 +613,30 @@ export function updateOperativeAnimation(
     grounded: boolean;
     vy: number;
     landImpactSpeed: number;
-    forwardSign: number; // +1 moving forward, -1 backing up
+    forwardSign: number;
+    aiming?: boolean;
+    aimPitch?: number;
+    reloading?: boolean;
+    reloadProgress?: number;
+    switching?: boolean;
+    switchProgress?: number;
   },
 ): { footstep: boolean; sprinting: boolean } {
-  const { dt, speed, moveState, crouching, grounded, vy, landImpactSpeed } = params;
+  const {
+    dt,
+    speed,
+    moveState,
+    crouching,
+    grounded,
+    vy,
+    landImpactSpeed,
+    aiming = false,
+    aimPitch = 0,
+    reloading = false,
+    reloadProgress = 0,
+    switching = false,
+    switchProgress = 0,
+  } = params;
   const s = rig.animState;
 
   if (landImpactSpeed > 2.0) {
@@ -621,17 +646,26 @@ export function updateOperativeAnimation(
 
   const isMoving = grounded && speed > 0.25;
   const targetMove = isMoving ? Math.min(1, speed / 4.2) : 0;
-  const targetSprint = moveState === 'sprinting' && isMoving ? 1 : 0;
+  const targetSprint = moveState === 'sprinting' && isMoving && !aiming ? 1 : 0;
   const targetWalk = moveState === 'walking' && isMoving ? 1 : 0;
   const targetCrouch = crouching ? 1 : 0;
   const targetAir = grounded ? 0 : 1;
+  const targetAim = aiming && !reloading && !switching ? 1 : 0;
 
   s.moveBlend = damp(s.moveBlend, targetMove, 11, dt);
   s.sprintBlend = damp(s.sprintBlend, targetSprint, 9, dt);
   s.walkBlend = damp(s.walkBlend, targetWalk, 10, dt);
   s.crouchBlend = damp(s.crouchBlend, targetCrouch, 12, dt);
   s.airBlend = damp(s.airBlend, targetAir, 13, dt);
+  s.aimBlend = damp(s.aimBlend, targetAim, 14, dt);
+  s.fireRecoil = damp(s.fireRecoil, 0, 16, dt);
   s.idleTime += dt;
+
+  // Muzzle flash timer decay & magazine drop animation
+  if (s.flashTimer > 0) {
+    s.flashTimer = Math.max(0, s.flashTimer - dt);
+  }
+  rig.syncWeaponFx(reloadProgress, reloading);
 
   // Stride cycle speed matched to real ground speed (no foot sliding!)
   const freq =
@@ -646,7 +680,6 @@ export function updateOperativeAnimation(
   if (isMoving) {
     s.phase += dt * freq * Math.min(1.25, Math.max(0.55, speed / (moveState === 'sprinting' ? 7.8 : crouching ? 2.2 : moveState === 'walking' ? 2.7 : 5.1)));
     const curSin = Math.sin(s.phase);
-    // Zero-crossing fires twice per full stride cycle (left foot, right foot)
     if ((s.prevSin < 0 && curSin >= 0) || (s.prevSin > 0 && curSin <= 0)) {
       footstep = true;
     }
@@ -657,12 +690,14 @@ export function updateOperativeAnimation(
   const sinP = Math.sin(p);
   const cosP = Math.cos(p);
 
-  // Stride amplitude scales cleanly across walk, crouch-walk, run, sprint
   const strideAmp = (0.38 + s.sprintBlend * 0.42 - s.walkBlend * 0.14 - s.crouchBlend * 0.10) * s.moveBlend;
+  const breath = Math.sin(s.idleTime * 1.9) * (0.015 - s.aimBlend * 0.008);
+  const headScan = Math.sin(s.idleTime * 0.55) * 0.08 * (1 - s.moveBlend) * (1 - s.aimBlend);
 
-  // Idle breathing
-  const breath = Math.sin(s.idleTime * 1.9) * 0.015;
-  const headScan = Math.sin(s.idleTime * 0.55) * 0.08 * (1 - s.moveBlend);
+  // Reloading & weapon switching arcs (0 -> 1 -> 0 dip curve)
+  const reloadCurve = reloading ? Math.sin(reloadProgress * Math.PI) : 0;
+  const magDropCurve = reloading ? Math.sin(Math.max(0, Math.min(1, (reloadProgress - 0.15) / 0.65)) * Math.PI) : 0;
+  const switchCurve = switching ? Math.sin(switchProgress * Math.PI) : 0;
 
   // ---------------- HIPS ----------------
   const bob = Math.abs(sinP) * (0.042 + s.sprintBlend * 0.038) * s.moveBlend;
@@ -673,23 +708,21 @@ export function updateOperativeAnimation(
   rig.hips.rotation.z = cosP * 0.03 * s.moveBlend;
 
   // ---------------- SPINE / CHEST ----------------
-  // Facing -Z: negative X rotation leans torso forward (-Z); positive leans back (+Z)
   const forwardLean =
     s.crouchBlend * 0.34 +
     s.moveBlend * (0.09 + s.sprintBlend * 0.22) +
     s.landSquash * 0.18 +
-    s.airBlend * 0.12;
-  rig.spine.rotation.x = -forwardLean - breath * 0.35;
-  rig.chest.rotation.y = -sinP * (0.12 + s.sprintBlend * 0.08) * s.moveBlend;
+    s.airBlend * 0.12 -
+    s.aimBlend * 0.04;
+  rig.spine.rotation.x = -forwardLean - breath * 0.35 + s.aimBlend * Math.max(-0.45, Math.min(0.45, aimPitch * 0.45));
+  rig.chest.rotation.y = -sinP * (0.12 + s.sprintBlend * 0.08) * s.moveBlend * (1 - s.aimBlend * 0.7);
   rig.chest.rotation.x = -breath * 0.6;
   rig.chest.position.y = 0.22 + breath * 0.25;
 
-  // Keep head level relative to horizon even when leaning/crouching
   rig.neck.rotation.x = forwardLean * 0.72;
-  rig.head.rotation.y = headScan + sinP * 0.04 * s.moveBlend;
+  rig.head.rotation.y = headScan + sinP * 0.04 * s.moveBlend * (1 - s.aimBlend);
 
   // ---------------- LEGS ----------------
-  // Ground stride + crouch bend + airborne tuck
   const crouchHipFlex = s.crouchBlend * 0.88;
   const crouchKneeFlex = s.crouchBlend * 1.48;
   const landHipFlex = s.landSquash * 0.42;
@@ -700,44 +733,67 @@ export function updateOperativeAnimation(
   const airKneeL = s.airBlend * (vy > 0 ? 0.85 : 0.48);
   const airKneeR = s.airBlend * (vy > 0 ? 0.45 : 0.72);
 
-  // Left leg
   const legL = sinP * strideAmp;
   const kneeL = Math.max(0, -cosP * 0.75 + 0.12) * (strideAmp * 1.35 + 0.05) * s.moveBlend;
   rig.leftHip.rotation.x = legL + crouchHipFlex + landHipFlex + airL;
   rig.leftKnee.rotation.x = -(kneeL + crouchKneeFlex + landKneeFlex + airKneeL);
   rig.leftAnkle.rotation.x = -rig.leftHip.rotation.x * 0.45 - rig.leftKnee.rotation.x * 0.45;
 
-  // Right leg (opposite phase)
   const legR = -sinP * strideAmp;
   const kneeR = Math.max(0, cosP * 0.75 + 0.12) * (strideAmp * 1.35 + 0.05) * s.moveBlend;
   rig.rightHip.rotation.x = legR + crouchHipFlex + landHipFlex + airR;
   rig.rightKnee.rotation.x = -(kneeR + crouchKneeFlex + landKneeFlex + airKneeR);
   rig.rightAnkle.rotation.x = -rig.rightHip.rotation.x * 0.45 - rig.rightKnee.rotation.x * 0.45;
 
-  // ---------------- ARMS (low-ready rifle carry + sprint pump) ----------------
-  // Left arm stabilizes rifle across chest during idle/walk/run, pumps slightly while sprinting
-  const leftSwing = -sinP * (0.22 + s.sprintBlend * 0.36) * s.moveBlend;
+  // ---------------- ARMS & WEAPON POSE (Idle / Aim / Fire / Reload / Switch) ----------------
+  const isPistol = s.currentWeaponId === 'p45_pistol';
+  const leftSwing = -sinP * (0.22 + s.sprintBlend * 0.36) * s.moveBlend * (1 - s.aimBlend * 0.85);
   rig.leftShoulder.rotation.x = damp(
     rig.leftShoulder.rotation.x,
-    0.58 - s.sprintBlend * 0.34 + leftSwing - s.airBlend * 0.35,
-    12,
+    0.58 + s.aimBlend * 0.62 - s.sprintBlend * 0.34 + leftSwing - s.airBlend * 0.35 - reloadCurve * 0.55 - switchCurve * 0.3,
+    14,
     dt,
   );
-  rig.leftShoulder.rotation.z = damp(rig.leftShoulder.rotation.z, 0.24 - s.sprintBlend * 0.14, 10, dt);
-  rig.leftShoulder.rotation.y = damp(rig.leftShoulder.rotation.y, -0.36 + s.sprintBlend * 0.28, 10, dt);
-  rig.leftElbow.rotation.x = damp(rig.leftElbow.rotation.x, 0.78 + s.sprintBlend * 0.36, 12, dt);
+  rig.leftShoulder.rotation.z = damp(rig.leftShoulder.rotation.z, 0.24 - s.sprintBlend * 0.14 - reloadCurve * 0.28, 12, dt);
+  rig.leftShoulder.rotation.y = damp(rig.leftShoulder.rotation.y, -0.36 - s.aimBlend * 0.22 + s.sprintBlend * 0.28 + reloadCurve * 0.35, 12, dt);
+  rig.leftElbow.rotation.x = damp(rig.leftElbow.rotation.x, 0.78 + s.aimBlend * 0.18 + s.sprintBlend * 0.36 - reloadCurve * 0.45, 14, dt);
 
-  // Right arm holds K-14 Carbine in realistic low-ready tactical stance
-  const rightSwing = sinP * (0.14 + s.sprintBlend * 0.32) * s.moveBlend;
+  const rightSwing = sinP * (0.14 + s.sprintBlend * 0.32) * s.moveBlend * (1 - s.aimBlend * 0.88);
+  const aimShoulderLift = s.aimBlend * 0.68 + Math.max(-0.35, Math.min(0.45, aimPitch * 0.4)) * s.aimBlend;
   rig.rightShoulder.rotation.x = damp(
     rig.rightShoulder.rotation.x,
-    0.52 - s.sprintBlend * 0.12 + rightSwing - s.crouchBlend * 0.06,
-    12,
+    0.52 + aimShoulderLift - s.sprintBlend * 0.16 + rightSwing - s.crouchBlend * 0.06 - switchCurve * 0.82 - reloadCurve * 0.26 + s.fireRecoil * 0.12,
+    15,
     dt,
   );
-  rig.rightShoulder.rotation.z = damp(rig.rightShoulder.rotation.z, -0.14, 10, dt);
-  rig.rightShoulder.rotation.y = damp(rig.rightShoulder.rotation.y, 0.12, 10, dt);
-  rig.rightElbow.rotation.x = damp(rig.rightElbow.rotation.x, 0.88 + s.sprintBlend * 0.22, 12, dt);
+  rig.rightShoulder.rotation.z = damp(rig.rightShoulder.rotation.z, -0.14 + reloadCurve * 0.28, 12, dt);
+  rig.rightShoulder.rotation.y = damp(rig.rightShoulder.rotation.y, 0.12 - s.aimBlend * 0.16 + reloadCurve * 0.24, 12, dt);
+  rig.rightElbow.rotation.x = damp(
+    rig.rightElbow.rotation.x,
+    (isPistol ? 0.62 : 0.88) - s.aimBlend * 0.18 + s.sprintBlend * 0.22 + s.fireRecoil * 0.16,
+    16,
+    dt,
+  );
+
+  // Direct weapon kickback, aiming alignment, reload tilt & switch holster dip
+  rig.weaponMount.position.set(
+    -s.aimBlend * 0.025,
+    -switchCurve * 0.16 - reloadCurve * 0.04,
+    s.fireRecoil * 0.085,
+  );
+  rig.weaponMount.rotation.set(
+    -0.08 + s.aimBlend * 0.09 + s.fireRecoil * 0.14 - switchCurve * 0.65 - reloadCurve * 0.38,
+    0.28 * (1 - s.aimBlend * 0.92) + reloadCurve * 0.35,
+    0.06 * (1 - s.aimBlend) - reloadCurve * 0.42,
+  );
+
+  // Animate magazine drop during reload
+  const weaponGroup = rig.weaponMount.children[0];
+  if (weaponGroup) {
+    // Magazine child is exposed via activeWeaponRig closure in characterModel scope — handled cleanly below
+    weaponGroup.position.y = -reloadCurve * 0.03;
+  }
+  void magDropCurve;
 
   return { footstep, sprinting: moveState === 'sprinting' };
 }

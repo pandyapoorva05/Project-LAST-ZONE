@@ -851,3 +851,429 @@ input[type='range'].tactical-slider::-webkit-slider-thumb {
   padding: 8px 12px;
   font-size: 13px;
 }
+
+
+/* ==================== PHASE 2: COMBAT HUD, CROSSHAIR & WEAPON PANEL ==================== */
+
+.hud-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-primary);
+}
+
+.hud-divider {
+  padding-left: 10px;
+  border-left: 1px solid rgba(140, 150, 142, 0.25);
+}
+
+.hud-ads-pill {
+  padding: 2px 5px;
+  font-size: 9px;
+  font-weight: 700;
+  color: #101410;
+  background: var(--sand);
+}
+
+/* Dynamic Crosshair */
+.crosshair-wrap {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  z-index: 15;
+}
+
+.crosshair-dot {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 3px;
+  height: 3px;
+  transform: translate(-50%, -50%);
+  border-radius: 999px;
+  background: rgba(236, 240, 232, 0.92);
+  box-shadow: 0 0 3px rgba(0, 0, 0, 0.95);
+}
+
+.ch-tick {
+  position: absolute;
+  left: 0;
+  top: 0;
+  background: rgba(236, 240, 232, 0.88);
+  box-shadow: 0 0 3px rgba(0, 0, 0, 0.95);
+  transition: transform 0.05s linear;
+}
+
+.ch-top,
+.ch-bottom {
+  width: 2px;
+  height: 6px;
+}
+
+.ch-left,
+.ch-right {
+  width: 6px;
+  height: 2px;
+}
+
+.crosshair-wrap.aiming .ch-tick {
+  background: rgba(194, 178, 148, 0.95);
+}
+
+/* Precision Scope Reticle (ORION-7 LANCE) */
+.scope-overlay {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 14;
+}
+
+.scope-ring {
+  position: relative;
+  width: min(62vh, 520px);
+  height: min(62vh, 520px);
+  border-radius: 999px;
+  border: 2px solid rgba(194, 178, 148, 0.6);
+  box-shadow: inset 0 0 40px rgba(0, 0, 0, 0.45);
+}
+
+.scope-line-h {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 1px;
+  background: rgba(194, 178, 148, 0.72);
+}
+
+.scope-line-v {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  background: rgba(194, 178, 148, 0.72);
+}
+
+.scope-dot {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 5px;
+  height: 5px;
+  transform: translate(-50%, -50%);
+  border-radius: 999px;
+  background: #ff4545;
+  box-shadow: 0 0 6px #ff4545;
+}
+
+.scope-tag {
+  position: absolute;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  color: var(--sand);
+  background: rgba(12, 16, 14, 0.68);
+  padding: 2px 8px;
+}
+
+/* Hit Marker X */
+.hitmarker {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  width: 0;
+  height: 0;
+  z-index: 16;
+  pointer-events: none;
+}
+
+.hm-leg {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 10px;
+  height: 2px;
+  background: #f5f7f3;
+  box-shadow: 0 0 4px rgba(0, 0, 0, 0.9);
+  transform-origin: center;
+}
+
+.hm-1 { transform: translate(-12px, -9px) rotate(45deg); }
+.hm-2 { transform: translate(2px, -9px) rotate(-45deg); }
+.hm-3 { transform: translate(-12px, 7px) rotate(-45deg); }
+.hm-4 { transform: translate(2px, 7px) rotate(45deg); }
+
+.hitmarker.headshot .hm-leg {
+  background: #f0b048;
+  width: 12px;
+}
+
+.hitmarker.kill .hm-leg {
+  background: #ff4242;
+  width: 14px;
+  height: 2.5px;
+}
+
+/* Floating damage feedback */
+.dmg-popup {
+  position: fixed;
+  left: 50%;
+  top: calc(50% - 42px);
+  transform: translateX(-50%);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #f0f2ee;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.95);
+  z-index: 16;
+  pointer-events: none;
+}
+
+.dmg-popup.crit {
+  color: #ff694a;
+  font-size: 13px;
+}
+
+/* Nearby Loot Interaction Prompt */
+.loot-prompt {
+  position: fixed;
+  left: 50%;
+  top: calc(50% + 56px);
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 16px 9px 11px;
+  z-index: 18;
+  pointer-events: none;
+  border-color: rgba(194, 178, 148, 0.45);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+}
+
+.loot-key {
+  width: 30px;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  font-weight: 700;
+  color: #101410;
+  background: var(--sand);
+  border: 1px solid #f0e6d0;
+}
+
+.loot-prompt-info {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.loot-prompt-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.loot-action {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--olive-bright);
+}
+
+.loot-cat {
+  font-size: 9px;
+  padding: 1px 4px;
+  color: var(--sand);
+  background: rgba(194, 178, 148, 0.16);
+  border: 1px solid rgba(194, 178, 148, 0.28);
+}
+
+.loot-name {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-primary);
+  line-height: 1.05;
+}
+
+.loot-sub {
+  font-size: 9px;
+  color: var(--text-secondary);
+}
+
+/* Weapon & Ammunition Card */
+.hud-weapon-wrap {
+  position: fixed;
+  bottom: 20px;
+  right: 222px;
+  pointer-events: auto;
+  z-index: 15;
+}
+
+.hud-weapon-card {
+  width: 258px;
+  padding: 10px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+.weapon-slots-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+}
+
+.weapon-slot-btn {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 6px;
+  font-size: 9px;
+  background: rgba(20, 24, 21, 0.85);
+  border: 1px solid rgba(140, 150, 142, 0.22);
+  color: var(--text-secondary);
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.weapon-slot-btn:hover:not(.empty) {
+  border-color: rgba(194, 178, 148, 0.55);
+  color: var(--text-primary);
+}
+
+.weapon-slot-btn.active {
+  background: rgba(104, 115, 77, 0.42);
+  border-color: var(--sand);
+  color: var(--text-primary);
+}
+
+.weapon-slot-btn.empty {
+  opacity: 0.42;
+  cursor: default;
+}
+
+.slot-num {
+  color: var(--sand);
+  font-weight: 700;
+}
+
+.slot-code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.weapon-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.weapon-cat {
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  color: var(--olive-bright);
+}
+
+.weapon-name {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text-primary);
+  line-height: 1.05;
+}
+
+.weapon-ammo {
+  display: flex;
+  align-items: baseline;
+  gap: 3px;
+  line-height: 1;
+}
+
+.ammo-mag {
+  font-size: 26px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.ammo-mag.low {
+  color: #e6a84a;
+}
+
+.ammo-mag.empty {
+  color: #ff4545;
+}
+
+.ammo-sep {
+  color: var(--text-dim);
+  font-size: 15px;
+}
+
+.ammo-res {
+  color: var(--text-secondary);
+  font-size: 14px;
+}
+
+.reload-bar-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.reload-bar-track {
+  flex: 1;
+  height: 5px;
+  background: rgba(10, 12, 11, 0.9);
+  border: 1px solid rgba(194, 178, 148, 0.3);
+  overflow: hidden;
+}
+
+.reload-bar-fill {
+  height: 100%;
+  background: var(--sand);
+}
+
+.reload-label {
+  font-size: 9px;
+  letter-spacing: 0.12em;
+  color: var(--sand);
+}
+
+.weapon-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 4px;
+  border-top: 1px solid rgba(140, 150, 142, 0.18);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  color: var(--text-dim);
+}
+
+.ammo-warn {
+  color: #ff5a4f;
+}
+
+@media (max-width: 1380px) {
+  .hud-controls {
+    display: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .hud-weapon-wrap {
+    right: 20px;
+    bottom: 242px;
+  }
+}

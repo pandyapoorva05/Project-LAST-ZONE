@@ -12,7 +12,7 @@ function finalizeTexture(
   canvas: HTMLCanvasElement,
   repeatX = 1,
   repeatY = 1,
-  colorSpace = THREE.SRGBColorSpace,
+  colorSpace: THREE.ColorSpace = THREE.SRGBColorSpace,
 ): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;

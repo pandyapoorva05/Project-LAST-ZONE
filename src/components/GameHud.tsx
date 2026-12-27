@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
-import { Compass, Heart, Shield, Waves, Zap } from 'lucide-react';
+import { Compass, Crosshair, Heart, Shield, Target, Waves, Zap } from 'lucide-react';
+import { AMMO_LABELS, WEAPONS } from '../data/catalog';
 import {
   COMPOUNDS,
   ISLAND_RADIUS,
@@ -9,9 +10,17 @@ import {
   getTerrainHeight,
 } from '../data/islandLayout';
 import { getWorldData } from '../game/worldData';
-import { playerTelemetry, useGameStore } from '../store/gameStore';
+import { combatRuntime, playerTelemetry, useGameStore } from '../store/gameStore';
 
 const MAP_SIZE = 186;
+
+const CATEGORY_TAGS: Record<string, string> = {
+  ar: 'ASSAULT',
+  smg: 'CLOSE-RANGE',
+  shotgun: 'SCATTER',
+  dmr: 'PRECISION',
+  pistol: 'SIDEARM',
+};
 
 /** Pre-render static IRON ISLE terrain base layer once into an offscreen canvas */
 function buildMinimapBaseCanvas(): HTMLCanvasElement {
@@ -91,7 +100,7 @@ function buildMinimapBaseCanvas(): HTMLCanvasElement {
     ctx.stroke();
   });
 
-  // Compound footprints & subtle labels
+  // Compound footprints & labels
   ctx.font = '600 8px "JetBrains Mono", monospace';
   ctx.textAlign = 'center';
   COMPOUNDS.forEach((c) => {
@@ -104,8 +113,7 @@ function buildMinimapBaseCanvas(): HTMLCanvasElement {
     ctx.stroke();
 
     ctx.fillStyle = 'rgba(232, 234, 230, 0.85)';
-    const shortName = c.name.split(' ')[0];
-    ctx.fillText(shortName, cx, cy + 3);
+    ctx.fillText(c.name.split(' ')[0], cx, cy + 3);
   });
 
   // Subtle tactical grid overlay
@@ -144,11 +152,22 @@ const MiniMap: React.FC = () => {
         ctx.clearRect(0, 0, MAP_SIZE, MAP_SIZE);
         ctx.drawImage(base, 0, 0);
 
+        // Draw active patrol sentinel dots
+        for (let i = 0; i < combatRuntime.targets.length; i++) {
+          const tg = combatRuntime.targets[i];
+          if (!tg.alive || tg.kind !== 'sentinel') continue;
+          const tx = ((tg.x - worldMin) / span) * MAP_SIZE;
+          const ty = ((tg.z - worldMin) / span) * MAP_SIZE;
+          ctx.fillStyle = '#e04f4f';
+          ctx.beginPath();
+          ctx.arc(tx, ty, 2.3, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
         const px = ((playerTelemetry.x - worldMin) / span) * MAP_SIZE;
         const py = ((playerTelemetry.z - worldMin) / span) * MAP_SIZE;
         const headingAngle = Math.atan2(-Math.cos(playerTelemetry.yaw), -Math.sin(playerTelemetry.yaw));
 
-        // Camera FOV cone
         ctx.save();
         ctx.translate(px, py);
         ctx.rotate(headingAngle);
@@ -162,7 +181,6 @@ const MiniMap: React.FC = () => {
         ctx.closePath();
         ctx.fill();
 
-        // Player chevron
         ctx.fillStyle = '#e8f0d8';
         ctx.strokeStyle = '#101410';
         ctx.lineWidth = 1.4;
@@ -213,10 +231,12 @@ function getCardinal(deg: number): string {
 
 export const GameHud: React.FC = () => {
   const hud = useGameStore((s) => s.hud);
+  const combat = useGameStore((s) => s.combat);
   const fps = useGameStore((s) => s.fps);
   const showFps = useGameStore((s) => s.settings.showFps);
   const mode = useGameStore((s) => s.mode);
   const pointerLocked = useGameStore((s) => s.pointerLocked);
+  const requestSlotSwitch = useGameStore((s) => s.requestSlotSwitch);
 
   if (mode !== 'playing') return null;
 
@@ -241,6 +261,13 @@ export const GameHud: React.FC = () => {
             ? '#8a9966'
             : '#a4aaa3';
 
+  const activeSlotObj = combat.slots[combat.activeSlot] ?? combat.slots[0]!;
+  const activeWeapon = WEAPONS[activeSlotObj.weaponId];
+  const reserve = combat.reserveAmmo[activeWeapon.ammoType];
+  const lowAmmo = activeSlotObj.ammoInMag <= Math.ceil(activeWeapon.magSize * 0.25);
+  const emptyAmmo = activeSlotObj.ammoInMag === 0;
+  const isDmrScoped = combat.aiming && activeWeapon.id === 'm24_dmr';
+
   return (
     <div className="hud-root">
       {/* Subtle tactical edge vignette */}
@@ -248,14 +275,86 @@ export const GameHud: React.FC = () => {
         className="hud-vignette"
         style={{
           background:
-            hud.moveState === 'sprinting'
-              ? 'radial-gradient(circle at center, transparent 60%, rgba(8,10,9,0.46) 100%)'
-              : 'radial-gradient(circle at center, transparent 68%, rgba(8,10,9,0.28) 100%)',
+            isDmrScoped
+              ? 'radial-gradient(circle at center, transparent 30%, rgba(4,6,5,0.92) 66%)'
+              : combat.aiming
+                ? 'radial-gradient(circle at center, transparent 54%, rgba(8,10,9,0.5) 100%)'
+                : hud.moveState === 'sprinting'
+                  ? 'radial-gradient(circle at center, transparent 60%, rgba(8,10,9,0.46) 100%)'
+                  : 'radial-gradient(circle at center, transparent 68%, rgba(8,10,9,0.28) 100%)',
         }}
       />
 
-      {/* Minimal center aim dot */}
-      <div className="hud-reticle" />
+      {/* Precision Optic Scope Overlay (ORION-7 LANCE ADS) */}
+      {isDmrScoped && (
+        <div className="scope-overlay">
+          <div className="scope-ring">
+            <div className="scope-line-h" />
+            <div className="scope-line-v" />
+            <div className="scope-dot" />
+            <span className="scope-tag font-mono">ORION-7 // 3.5X</span>
+          </div>
+        </div>
+      )}
+
+      {/* Dynamic 4-tick Tactical Crosshair */}
+      {!isDmrScoped && (
+        <div className={`crosshair-wrap ${combat.aiming ? 'aiming' : ''}`}>
+          <div className="crosshair-dot" />
+          <span
+            className="ch-tick ch-top"
+            style={{ transform: `translate(-50%, ${-combat.crosshairSpread - 6}px)` }}
+          />
+          <span
+            className="ch-tick ch-bottom"
+            style={{ transform: `translate(-50%, ${combat.crosshairSpread}px)` }}
+          />
+          <span
+            className="ch-tick ch-left"
+            style={{ transform: `translate(${-combat.crosshairSpread - 6}px, -50%)` }}
+          />
+          <span
+            className="ch-tick ch-right"
+            style={{ transform: `translate(${combat.crosshairSpread}px, -50%)` }}
+          />
+        </div>
+      )}
+
+      {/* Hit Marker X Feedback */}
+      {combat.hitMarkerActive && (
+        <div
+          className={`hitmarker ${combat.hitMarkerKill ? 'kill' : combat.hitMarkerHeadshot ? 'headshot' : ''}`}
+        >
+          <span className="hm-leg hm-1" />
+          <span className="hm-leg hm-2" />
+          <span className="hm-leg hm-3" />
+          <span className="hm-leg hm-4" />
+        </div>
+      )}
+
+      {/* Floating Damage / Elimination Readout */}
+      {combat.damagePopup && (
+        <div className={`dmg-popup font-mono ${combat.damagePopupHeadshot ? 'crit' : ''}`}>
+          {combat.damagePopup}
+        </div>
+      )}
+
+      {/* Nearby Loot Interaction Prompt */}
+      {combat.nearbyLoot && (
+        <div className="loot-prompt tactical-panel tactical-clip-sm">
+          <kbd className="loot-key font-mono">E</kbd>
+          <div className="loot-prompt-info">
+            <div className="loot-prompt-top">
+              <span className="loot-action font-mono">{combat.nearbyLoot.action}</span>
+              {combat.nearbyLoot.weaponCategory && (
+                <span className="loot-cat font-mono">{combat.nearbyLoot.weaponCategory}</span>
+              )}
+            </div>
+            <div className="loot-name font-display">{combat.nearbyLoot.label}</div>
+            <div className="loot-sub font-mono">{combat.nearbyLoot.sublabel}</div>
+          </div>
+        </div>
+      )}
 
       {/* Top-center Compass Bar */}
       <div className="hud-compass-wrap">
@@ -272,7 +371,7 @@ export const GameHud: React.FC = () => {
         </div>
         {!pointerLocked && (
           <div className="hud-pointer-hint font-mono">
-            Click viewport for mouse look · Drag also works
+            Click viewport to lock aim · LMB Fire · RMB Aim
           </div>
         )}
       </div>
@@ -282,14 +381,22 @@ export const GameHud: React.FC = () => {
         <div className="hud-phase-title font-display">
           PROJECT: <span className="hud-accent">LAST ZONE</span>
         </div>
-        <div className="hud-phase-sub font-mono">PHASE 1 // RECON &amp; MOVEMENT</div>
+        <div className="hud-phase-sub font-mono">PHASE 2 // COMBAT &amp; WEAPONS</div>
       </div>
 
-      {/* Top-right Telemetry & FPS */}
+      {/* Top-right Combat Score, Telemetry & FPS */}
       <div className="hud-telemetry tactical-panel tactical-clip-sm font-mono">
-        <span>
+        <span className="hud-stat">
+          <Target size={12} color="#d94141" />
+          <span>{combat.targetsEliminated}</span>
+        </span>
+        <span className="hud-stat hud-divider">
+          <Crosshair size={12} color="#c2b294" />
+          <span>{combat.shotsHit}/{combat.shotsFired}</span>
+        </span>
+        <span className="hud-divider">
           <span className="hud-dim">XYZ </span>
-          {Math.round(hud.x)} / {Math.round(hud.y)} / {Math.round(hud.z)}
+          {Math.round(hud.x)}/{Math.round(hud.y)}/{Math.round(hud.z)}
         </span>
         {showFps && <span className="hud-fps">{fps} FPS</span>}
       </div>
@@ -303,6 +410,7 @@ export const GameHud: React.FC = () => {
                 {moveLabel}
               </span>
               <span className="hud-muted">{stanceLabel}</span>
+              {combat.aiming && <span className="hud-ads-pill">ADS</span>}
               {hud.inWater && (
                 <span className="hud-wade">
                   <Waves size={12} /> WADE
@@ -361,14 +469,87 @@ export const GameHud: React.FC = () => {
         </div>
       </div>
 
+      {/* Weapon & Ammunition Card (Positioned cleanly left of Mini-Map) */}
+      <div className="hud-weapon-wrap">
+        <div className="tactical-panel tactical-clip hud-weapon-card">
+          {/* Interactive Weapon Slot Switcher */}
+          <div className="weapon-slots-row font-mono">
+            {([0, 1, 2] as const).map((slotIdx) => {
+              const sObj = combat.slots[slotIdx];
+              const isAct = combat.activeSlot === slotIdx;
+              const def = sObj ? WEAPONS[sObj.weaponId] : null;
+              return (
+                <button
+                  key={slotIdx}
+                  type="button"
+                  className={`weapon-slot-btn ${isAct ? 'active' : ''} ${!def ? 'empty' : ''}`}
+                  onClick={() => def && requestSlotSwitch(slotIdx)}
+                >
+                  <span className="slot-num">{slotIdx + 1}</span>
+                  <span className="slot-code">{def ? def.code : 'EMPTY'}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Active Weapon Identity */}
+          <div className="weapon-head">
+            <div>
+              <div className="weapon-cat font-mono">
+                {CATEGORY_TAGS[activeWeapon.category] ?? activeWeapon.category.toUpperCase()} // {activeWeapon.code}
+              </div>
+              <div className="weapon-name font-display">{activeWeapon.name}</div>
+            </div>
+            <div className="weapon-ammo font-mono">
+              <span className={`ammo-mag ${emptyAmmo ? 'empty' : lowAmmo ? 'low' : ''}`}>
+                {activeSlotObj.ammoInMag}
+              </span>
+              <span className="ammo-sep">/</span>
+              <span className="ammo-res">{reserve}</span>
+            </div>
+          </div>
+
+          {/* Reload / Switch Bar or Ammo Label */}
+          {combat.reloading ? (
+            <div className="reload-bar-wrap">
+              <div className="reload-bar-track">
+                <div
+                  className="reload-bar-fill"
+                  style={{ width: `${Math.round(combat.reloadProgress * 100)}%` }}
+                />
+              </div>
+              <span className="reload-label font-mono">RELOADING</span>
+            </div>
+          ) : combat.switching ? (
+            <div className="reload-label font-mono" style={{ color: '#c2b294' }}>
+              SWITCHING WEAPON...
+            </div>
+          ) : (
+            <div className="weapon-foot font-mono">
+              <span>{AMMO_LABELS[activeWeapon.ammoType]}</span>
+              <span>
+                {emptyAmmo ? (
+                  <strong className="ammo-warn">[R] RELOAD</strong>
+                ) : activeWeapon.automatic ? (
+                  'AUTO'
+                ) : (
+                  'SEMI'
+                )}
+              </span>
+            </div>
+          )}
+        </div>
+      </div>
+
       {/* Bottom-center Compact Controls Strip */}
       <div className="hud-controls tactical-panel tactical-clip-sm font-mono">
-        <span><kbd>WASD</kbd> Move</span>
+        <span><kbd>LMB</kbd> Fire</span>
+        <span><kbd>RMB/Q</kbd> Aim</span>
+        <span><kbd>R</kbd> Reload</span>
+        <span><kbd>1-3</kbd> Swap</span>
+        <span><kbd>E</kbd> Pickup</span>
         <span><kbd>SHIFT</kbd> Sprint</span>
-        <span><kbd>CTRL/C</kbd> Crouch</span>
-        <span><kbd>ALT</kbd> Walk</span>
-        <span><kbd>SPACE</kbd> Jump</span>
-        <span><kbd>ESC</kbd> Pause</span>
+        <span><kbd>CTRL</kbd> Crouch</span>
       </div>
 
       {/* Bottom-right Live Mini-Map */}

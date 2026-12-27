@@ -1,6 +1,7 @@
 import React, { Component, ErrorInfo, ReactNode } from 'react';
 import { Canvas } from '@react-three/fiber';
 import * as THREE from 'three';
+import { CombatWorld } from './components/CombatWorld';
 import { GameHud } from './components/GameHud';
 import { IronIsleWorld } from './components/IronIsleWorld';
 import { OverlayMenus } from './components/OverlayMenus';
@@ -70,6 +71,7 @@ export function App() {
           }}
         >
           <IronIsleWorld />
+          <CombatWorld />
           <PlayerController />
         </Canvas>
       </SceneErrorBoundary>
