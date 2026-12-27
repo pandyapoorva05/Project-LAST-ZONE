@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
-import { AMMO_LABELS, OPERATIVE_SKINS, WEAPONS } from '../data/catalog';
+import { AMMO_LABELS, OPERATIVE_SKINS, WEAPONS, WEAPON_SKINS } from '../data/catalog';
 import { getWalkableHeight } from '../data/islandLayout';
 import { audioEngine } from '../game/audio';
 import {
@@ -60,10 +60,18 @@ export const PlayerController: React.FC = () => {
   const { camera, gl } = useThree();
   const world = useMemo(() => getWorldData(), []);
   const selectedSkinId = useGameStore((s) => s.selectedSkinId);
+  const equippedWeaponSkinId = useGameStore((s) => s.progression.equippedWeaponSkinId);
+  const equippedAccessoryId = useGameStore((s) => s.progression.equippedAccessoryId);
+  const primaryWeaponId = useGameStore((s) => s.progression.primaryWeaponId);
+  const modeForRig = useGameStore((s) => s.mode);
 
   const skin = useMemo(
     () => OPERATIVE_SKINS.find((s) => s.id === selectedSkinId) ?? OPERATIVE_SKINS[0],
     [selectedSkinId],
+  );
+  const weaponSkin = useMemo(
+    () => WEAPON_SKINS.find((s) => s.id === equippedWeaponSkinId) ?? WEAPON_SKINS[0],
+    [equippedWeaponSkinId],
   );
 
   const rigRef = useRef<CharacterRig | null>(null);
@@ -74,6 +82,21 @@ export const PlayerController: React.FC = () => {
   useEffect(() => {
     rigRef.current?.applySkin(skin);
   }, [skin]);
+
+  useEffect(() => {
+    rigRef.current?.applyWeaponSkin(weaponSkin);
+  }, [weaponSkin]);
+
+  useEffect(() => {
+    rigRef.current?.applyAccessory(equippedAccessoryId);
+  }, [equippedAccessoryId]);
+
+  useEffect(() => {
+    if (modeForRig === 'title') {
+      rigRef.current?.equipWeapon(primaryWeaponId);
+      rigRef.current?.applyWeaponSkin(weaponSkin);
+    }
+  }, [modeForRig, primaryWeaponId, weaponSkin]);
 
   useEffect(() => {
     return () => {
@@ -471,14 +494,14 @@ export const PlayerController: React.FC = () => {
     };
 
     const applyLookDelta = (dx: number, dy: number) => {
-      const { settings, mode } = useGameStore.getState();
+      const { settings, mode, cameraSensitivity } = useGameStore.getState();
       if (mode !== 'playing') return;
       const aimFactor = playerTelemetry.aiming
         ? playerTelemetry.activeWeaponId === 'm24_dmr'
           ? 0.42
           : 0.68
         : 1.0;
-      const sens = 0.0022 * settings.mouseSensitivity * aimFactor;
+      const sens = 0.0022 * settings.mouseSensitivity * cameraSensitivity * aimFactor;
       const inv = settings.invertY ? -1 : 1;
       camStateRef.current.yaw = wrapAngle(camStateRef.current.yaw - dx * sens);
       camStateRef.current.pitch = Math.max(
@@ -634,25 +657,31 @@ export const PlayerController: React.FC = () => {
       playerTelemetry.reconActiveUntil = 0;
       playerTelemetry.staminaBoostUntil = 0;
 
+      const startPrimary = store.progression.primaryWeaponId;
+      const startDef = WEAPONS[startPrimary];
       cs.activeSlot = 0;
       cs.slots = [
-        { weaponId: 'k14_ar', ammoInMag: WEAPONS.k14_ar.magSize },
+        { weaponId: startPrimary, ammoInMag: startDef.magSize },
         null,
         { weaponId: 'p45_pistol', ammoInMag: WEAPONS.p45_pistol.magSize },
       ];
       cs.reserveAmmo = {
-        '5.56mm': WEAPONS.k14_ar.defaultReserve,
+        '5.56mm': 0,
         '9mm': 0,
         '7.62mm': 0,
         '12ga': 0,
         '.45acp': WEAPONS.p45_pistol.defaultReserve,
       };
+      cs.reserveAmmo[startDef.ammoType] += startDef.defaultReserve;
       cs.reloading = false;
       cs.switching = false;
       cs.shotsFired = 0;
       cs.shotsHit = 0;
       cs.targetsEliminated = 0;
-      rig.equipWeapon('k14_ar');
+      rig.equipWeapon(startPrimary);
+      const ws = WEAPON_SKINS.find((s) => s.id === store.progression.equippedWeaponSkinId) ?? WEAPON_SKINS[0];
+      rig.applyWeaponSkin(ws);
+      rig.applyAccessory(store.progression.equippedAccessoryId);
 
       inv.equipment = { vest: 'vest_lv1', helmet: 'helmet_lv1', backpack: null };
       inv.items = {
@@ -1434,16 +1463,31 @@ export const PlayerController: React.FC = () => {
     const effectivePitch = Math.max(-1.15, Math.min(0.88, cam.pitch + cam.recoilPitchOffset));
 
     if (mode === 'title' || mode === 'countdown') {
+      const tab = store.lobbyTab;
+      const isInspectTab = mode === 'title' && (tab === 'operative' || tab === 'loadout');
       const cdFrac = mode === 'countdown' ? Math.max(0, brRuntime.countdownRemaining / 4.0) : 1.0;
-      cam.titleOrbitAngle += dt * 0.14;
-      const dist = mode === 'countdown' ? 4.8 + cdFrac * 18.0 : 5.4;
-      const heightOff = mode === 'countdown' ? 2.4 + cdFrac * 16.0 : 2.15 + Math.sin(cam.titleOrbitAngle * 0.7) * 0.18;
-      const orbitYaw = mode === 'countdown' ? cdFrac * 0.9 : 0.55 + Math.sin(cam.titleOrbitAngle) * 0.48;
+      cam.titleOrbitAngle += dt * (isInspectTab ? 0.0 : 0.16);
+      // Showcase character on right-center of screen so left lobby panel never covers your operative!
+      const dist = mode === 'countdown' ? 4.8 + cdFrac * 18.0 : isInspectTab ? 3.55 : 4.55;
+      const heightOff =
+        mode === 'countdown'
+          ? 2.4 + cdFrac * 16.0
+          : isInspectTab
+            ? 1.55
+            : 1.9 + Math.sin(cam.titleOrbitAngle * 0.65) * 0.12;
+      const orbitYaw =
+        mode === 'countdown'
+          ? cdFrac * 0.9
+          : isInspectTab
+            ? 2.85 + playerTelemetry.lobbySpinOffset
+            : 2.75 + Math.sin(cam.titleOrbitAngle) * 0.35 + playerTelemetry.lobbySpinOffset;
       const rawCamX = p.x + Math.sin(orbitYaw) * dist;
       const rawCamY = p.y + heightOff;
       const rawCamZ = p.z + Math.cos(orbitYaw) * dist;
-      cam.smoothPos.lerp(new THREE.Vector3(rawCamX, rawCamY, rawCamZ), 1 - Math.exp(-5 * dt));
-      cam.smoothLook.lerp(new THREE.Vector3(p.x + 0.35, p.y + 1.5, p.z - (mode === 'title' ? 5.2 : 1.8)), 1 - Math.exp(-6 * dt));
+      cam.smoothPos.lerp(new THREE.Vector3(rawCamX, rawCamY, rawCamZ), 1 - Math.exp(-5.5 * dt));
+      const lookX = mode === 'title' ? p.x + (isInspectTab ? 0.55 : 0.85) : p.x + 0.35;
+      const lookY = mode === 'title' ? p.y + (isInspectTab ? 1.24 : 1.28) : p.y + 1.5;
+      cam.smoothLook.lerp(new THREE.Vector3(lookX, lookY, p.z), 1 - Math.exp(-6 * dt));
       camera.position.copy(cam.smoothPos);
       camera.lookAt(cam.smoothLook);
     } else {

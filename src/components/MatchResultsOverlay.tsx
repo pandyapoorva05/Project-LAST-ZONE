@@ -7,6 +7,7 @@ import { useGameStore } from '../store/gameStore';
 export const MatchResultsOverlay: React.FC = () => {
   const mode = useGameStore((s) => s.mode);
   const result = useGameStore((s) => s.match.result);
+  const lastLevelUp = useGameStore((s) => s.lastLevelUp);
   const startMatch = useGameStore((s) => s.startBattleRoyaleMatch);
   const setMode = useGameStore((s) => s.setMode);
 
@@ -67,9 +68,12 @@ export const MatchResultsOverlay: React.FC = () => {
             <Award size={18} color="#e0b865" />
             <span>XP EARNED</span>
             <strong className="xp-num">+{result.xpEarned} XP</strong>
+            {lastLevelUp !== null && (
+              <span className="levelup-pill">LEVEL UP → LV.{lastLevelUp}</span>
+            )}
           </div>
           <div className="xp-meta">
-            <span>+{result.creditsEarned} CR</span>
+            <span style={{ color: '#e0b865', fontWeight: 700 }}>+{result.creditsEarned} LC</span>
             <span className={result.rankDelta >= 0 ? 'rank-up' : 'rank-down'}>
               {result.rankDelta >= 0 ? `+${result.rankDelta}` : result.rankDelta} RP
             </span>
@@ -96,7 +100,7 @@ export const MatchResultsOverlay: React.FC = () => {
               setMode('title');
             }}
           >
-            TITLE SCREEN
+            RETURN TO LOBBY
           </button>
         </div>
       </div>

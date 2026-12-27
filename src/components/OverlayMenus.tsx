@@ -5,6 +5,7 @@ import { DIFFICULTY_META } from '../game/matchSystem';
 import { OPERATIVE_SKINS } from '../data/catalog';
 import { audioEngine } from '../game/audio';
 import { useGameStore } from '../store/gameStore';
+import { LobbyOverlay } from './LobbyOverlay';
 
 const LANDMARKS: Array<{ label: string; code: string; x: number; z: number; yaw: number }> = [
   { label: 'Iron Bridge', code: 'BRG-01', x: 0, z: 34, yaw: 0 },
@@ -76,115 +77,7 @@ export const OverlayMenus: React.FC = () => {
   };
 
   if (mode === 'title') {
-    return (
-      <div className="overlay-title-root">
-        <div className="overlay-title-scrim" />
-
-        <div className="overlay-title-content">
-          <div className="overlay-kicker">
-            <Crosshair size={13} />
-            <span>IRON ISLE // PHASE 3 LOOT &amp; INVENTORY</span>
-          </div>
-
-          <h1 className="overlay-headline font-display">
-            PROJECT: <span>LAST ZONE</span>
-          </h1>
-          <p className="overlay-tagline">One Zone. No Mercy. One Survivor.</p>
-
-          {/* Operative Uniform Selector */}
-          <div className="overlay-section">
-            <div className="overlay-label">
-              <User size={12} /> SELECT OPERATIVE
-            </div>
-            <div className="skin-grid">
-              {OPERATIVE_SKINS.map((sk) => {
-                const active = sk.id === selectedSkinId;
-                return (
-                  <button
-                    key={sk.id}
-                    type="button"
-                    className={`skin-card tactical-clip-sm ${active ? 'active' : ''}`}
-                    onClick={() => {
-                      audioEngine.playUiClick();
-                      setSelectedSkinId(sk.id);
-                    }}
-                  >
-                    <span
-                      className="skin-swatch"
-                      style={{
-                        background: `linear-gradient(135deg, ${sk.colors.uniform} 50%, ${sk.colors.accent} 50%)`,
-                      }}
-                    />
-                    <span className="skin-meta">
-                      <span className="skin-name font-display">{sk.callsign}</span>
-                      <span className="skin-sub">{sk.name}</span>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Battle Royale Match Setup (Difficulty & Opponent Count 10-15) */}
-          <div className="overlay-section">
-            <div className="overlay-label">
-              <Shield size={12} /> AI DIFFICULTY &amp; OPPONENTS ({settings.botCount} AI)
-            </div>
-            <div className="seg-group">
-              {(['recruit', 'operator', 'veteran'] as BotDifficulty[]).map((diff) => (
-                <button
-                  key={diff}
-                  type="button"
-                  className={`seg-btn ${settings.botDifficulty === diff ? 'active' : ''}`}
-                  onClick={() => {
-                    audioEngine.playUiClick();
-                    updateSettings({ botDifficulty: diff });
-                  }}
-                >
-                  {DIFFICULTY_META[diff].label.toUpperCase()}
-                </button>
-              ))}
-            </div>
-            <div className="br-bot-slider">
-              <input
-                type="range"
-                min={10}
-                max={15}
-                step={1}
-                value={settings.botCount}
-                onChange={(e) => updateSettings({ botCount: parseInt(e.target.value, 10) })}
-                className="tactical-slider"
-                style={{ width: '100%' }}
-              />
-              <span className="font-mono br-bot-hint">
-                {settings.botCount + 1} TOTAL SURVIVORS — {DIFFICULTY_META[settings.botDifficulty].desc}
-              </span>
-            </div>
-          </div>
-
-          {/* Primary Deploy CTA */}
-          <div className="overlay-cta-row">
-            <button type="button" className="btn-deploy tactical-clip deploy-btn" onClick={handleDeploy}>
-              <Play size={18} fill="currentColor" />
-              <span>START BATTLE ROYALE</span>
-            </button>
-          </div>
-
-          {/* Controls Summary */}
-          <div className="controls-legend tactical-panel tactical-clip-sm">
-            <span><kbd>WASD</kbd> Move</span>
-            <span><kbd>LMB</kbd> Fire</span>
-            <span><kbd>RMB / Q</kbd> Aim</span>
-            <span><kbd>R</kbd> Reload</span>
-            <span><kbd>1-3</kbd> Switch</span>
-            <span><kbd>E</kbd> Loot</span>
-            <span><kbd>TAB / I</kbd> Inventory</span>
-            <span><kbd>4-9</kbd> Heal/Use</span>
-            <span><kbd>ESC</kbd> Pause</span>
-          </div>
-        </div>
-      </div>
-    );
+    return <LobbyOverlay />;
   }
 
   // ---------------- PAUSE MENU ----------------
@@ -381,6 +274,16 @@ export const OverlayMenus: React.FC = () => {
               >
                 <RotateCcw size={14} />
                 <span>Reset Spawn</span>
+              </button>
+              <button
+                type="button"
+                className="btn-tactical tactical-clip-sm pause-reset-btn"
+                onClick={() => {
+                  audioEngine.playUiClick();
+                  setMode('title');
+                }}
+              >
+                Lobby
               </button>
             </div>
           </div>

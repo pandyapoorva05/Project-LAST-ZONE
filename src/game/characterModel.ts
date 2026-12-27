@@ -1,6 +1,7 @@
 import * as THREE from 'three';
-import { OperativeSkin, WeaponId } from '../types/game';
+import { OperativeSkin, WeaponId, WeaponSkin } from '../types/game';
 import { PlayerMoveState } from '../store/gameStore';
+import { AccessoryId } from './progression';
 import { WeaponMeshRig, createWeaponModel } from './weaponModels';
 
 export interface CharacterRig {
@@ -47,6 +48,8 @@ export interface CharacterRig {
     currentWeaponId: WeaponId;
   };
   applySkin: (skin: OperativeSkin) => void;
+  applyWeaponSkin: (skin: WeaponSkin) => void;
+  applyAccessory: (accessoryId: AccessoryId) => void;
   equipWeapon: (weaponId: WeaponId) => void;
   triggerMuzzleFlash: () => void;
   syncWeaponFx: (reloadProgress: number, reloading: boolean) => void;
@@ -333,6 +336,72 @@ export function createOperativeRig(initialSkin: OperativeSkin): CharacterRig {
   );
   helmetShell.scale.set(0.96, 1.02, 1.08);
   helmetShell.position.set(0, 0.115, 0.006);
+
+  // ---------------- UNLOCKABLE 3D ACCESSORIES ----------------
+  const nvgGroup = new THREE.Group();
+  nvgGroup.visible = false;
+  nvgGroup.position.set(0, 0.215, -0.105);
+  const nvgBridge = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.085, 0.022, 0.042)), matGearDark);
+  nvgGroup.add(nvgBridge);
+  for (const s of [-1, 1]) {
+    const tube = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.02, 0.022, 0.075, 10)), matGearDark);
+    tube.rotation.x = Math.PI * 0.36;
+    tube.position.set(s * 0.032, 0.015, -0.028);
+    nvgGroup.add(tube);
+    const lens = new THREE.Mesh(
+      trackGeo(new THREE.CircleGeometry(0.016, 10)),
+      trackMat(new THREE.MeshBasicMaterial({ color: '#5be08c' })),
+    );
+    lens.position.set(s * 0.032, 0.032, -0.062);
+    lens.rotation.x = -0.35;
+    lens.rotation.y = Math.PI;
+    nvgGroup.add(lens);
+  }
+  head.add(nvgGroup);
+
+  const tacVisorGroup = new THREE.Group();
+  tacVisorGroup.visible = false;
+  const tacVisorMesh = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.118, 0.116, 0.038, 18, 1, true, Math.PI * 0.64, Math.PI * 0.72)),
+    trackMat(
+      new THREE.MeshStandardMaterial({
+        color: '#d93838',
+        emissive: '#c42424',
+        emissiveIntensity: 0.72,
+        roughness: 0.14,
+        metalness: 0.8,
+        side: THREE.DoubleSide,
+      }),
+    ),
+  );
+  tacVisorMesh.position.set(0, 0.106, -0.014);
+  tacVisorGroup.add(tacVisorMesh);
+  head.add(tacVisorGroup);
+
+  const scarfGroup = new THREE.Group();
+  scarfGroup.visible = false;
+  const scarfMesh = new THREE.Mesh(
+    trackGeo(new THREE.TorusGeometry(0.105, 0.04, 8, 18)),
+    trackMat(new THREE.MeshStandardMaterial({ color: '#8f8064', roughness: 0.94, metalness: 0.0 })),
+  );
+  scarfMesh.rotation.x = Math.PI * 0.5;
+  scarfMesh.position.set(0, 0.275, 0.01);
+  scarfGroup.add(scarfMesh);
+  chest.add(scarfGroup);
+
+  const crestGroup = new THREE.Group();
+  crestGroup.visible = false;
+  for (const s of [-1, 1]) {
+    const pad = new THREE.Mesh(
+      trackGeo(new THREE.CapsuleGeometry(0.056, 0.075, 5, 10)),
+      trackMat(new THREE.MeshStandardMaterial({ color: '#c9a152', roughness: 0.36, metalness: 0.76 })),
+    );
+    pad.rotation.z = s * 0.6;
+    pad.scale.set(0.85, 1.0, 0.55);
+    pad.position.set(s * 0.23, 0.245, -0.01);
+    crestGroup.add(pad);
+  }
+  chest.add(crestGroup);
   head.add(helmetShell);
 
   // Helmet rear nape rim
@@ -515,11 +584,26 @@ export function createOperativeRig(initialSkin: OperativeSkin): CharacterRig {
     matSkin.color.set(skin.colors.skin);
   };
 
+  let lastWeaponSkin: WeaponSkin | null = null;
+
+  const applyWeaponSkin = (skin: WeaponSkin) => {
+    lastWeaponSkin = skin;
+    activeWeaponRig.applySkin(skin);
+  };
+
+  const applyAccessory = (accessoryId: AccessoryId) => {
+    nvgGroup.visible = accessoryId === 'acc_nvg';
+    tacVisorGroup.visible = accessoryId === 'acc_visor';
+    scarfGroup.visible = accessoryId === 'acc_scarf';
+    crestGroup.visible = accessoryId === 'acc_crest';
+  };
+
   const equipWeapon = (weaponId: WeaponId) => {
     if (animState.currentWeaponId === weaponId) return;
     weaponMount.remove(activeWeaponRig.group);
     activeWeaponRig.dispose();
     activeWeaponRig = createWeaponModel(weaponId);
+    if (lastWeaponSkin) activeWeaponRig.applySkin(lastWeaponSkin);
     weaponMount.add(activeWeaponRig.group);
     animState.currentWeaponId = weaponId;
   };
@@ -585,6 +669,8 @@ export function createOperativeRig(initialSkin: OperativeSkin): CharacterRig {
     },
     animState,
     applySkin,
+    applyWeaponSkin,
+    applyAccessory,
     equipWeapon,
     triggerMuzzleFlash,
     syncWeaponFx,

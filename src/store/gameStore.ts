@@ -15,7 +15,26 @@ import {
   getMaxArmor,
 } from '../game/lootSystem';
 import { InternalZoneRuntime, createInitialZone } from '../game/matchSystem';
-import { AmmoType, GameSettings, KillFeedEntry, MatchResult, WeaponId, ZoneState } from '../types/game';
+import {
+  AccessoryId,
+  PlayerProgressionData,
+  ProfileFrameId,
+  applyMatchToProgression,
+  getMissionProgress,
+  loadProgression,
+  saveProgression,
+} from '../game/progression';
+import { MISSIONS, OPERATIVE_SKINS, WEAPON_SKINS } from '../data/catalog';
+import {
+  AmmoType,
+  GameMode,
+  GameSettings,
+  KillFeedEntry,
+  LobbyTab,
+  MatchResult,
+  WeaponId,
+  ZoneState,
+} from '../types/game';
 
 export type PlayerStance = 'standing' | 'crouching' | 'airborne';
 export type PlayerMoveState = 'idle' | 'walking' | 'running' | 'sprinting' | 'crouching' | 'jumping';
@@ -163,6 +182,7 @@ export type InventoryActionRequest =
   | { type: 'reroll_loot' };
 
 const initialLootGen = generateMatchLoot();
+const initialProgression = loadProgression();
 
 const INITIAL_GEAR: EquippedGearState = {
   vest: 'vest_lv1',
@@ -219,6 +239,7 @@ export const playerTelemetry = {
   activeWeaponId: 'k14_ar' as WeaponId,
   reconActiveUntil: 0,
   staminaBoostUntil: 0,
+  lobbySpinOffset: 0,
   teleportRequest: null as null | { x: number; y?: number; z: number; yaw?: number },
   slotSwitchRequest: null as null | (0 | 1 | 2),
   inventoryActions: [] as InventoryActionRequest[],
@@ -277,19 +298,27 @@ let toastIdCounter = 1;
 
 interface GameStoreState {
   mode: AppMode;
+  gameMode: GameMode;
+  lobbyTab: LobbyTab;
   pointerLocked: boolean;
   selectedSkinId: string;
   fps: number;
   settings: GameSettings;
+  cameraSensitivity: number;
   hud: PlayerHudState;
   combat: CombatHudState;
   inventory: InventoryHudState;
   match: MatchHudState;
+  progression: PlayerProgressionData;
+  lastLevelUp: number | null;
   notifications: ToastNotification[];
   setMode: (mode: AppMode) => void;
+  setGameMode: (gm: GameMode) => void;
+  setLobbyTab: (tab: LobbyTab) => void;
   setPointerLocked: (locked: boolean) => void;
   setSelectedSkinId: (id: string) => void;
   setFps: (fps: number) => void;
+  setCameraSensitivity: (sens: number) => void;
   updateSettings: (partial: Partial<GameSettings>) => void;
   updateHud: (partial: Partial<PlayerHudState>) => void;
   updateCombat: (partial: Partial<CombatHudState>) => void;
@@ -299,7 +328,16 @@ interface GameStoreState {
   pushNotification: (n: Omit<ToastNotification, 'id' | 'createdAt'>) => void;
   pruneNotifications: () => void;
   startBattleRoyaleMatch: () => void;
+  startTrainingMode: () => void;
   finishMatch: (result: MatchResult) => void;
+  unlockOrEquipSkin: (skinId: string) => boolean;
+  unlockOrEquipWeaponSkin: (skinId: string) => boolean;
+  unlockOrEquipAccessory: (accId: AccessoryId, price: number) => boolean;
+  unlockOrEquipFrame: (frameId: ProfileFrameId, price: number) => boolean;
+  setEquippedTitle: (title: string) => void;
+  setPrimaryWeaponId: (weaponId: WeaponId) => void;
+  claimMission: (missionId: string) => boolean;
+  updateCallsign: (callsign: string) => void;
   requestTeleport: (x: number, z: number, yaw?: number) => void;
   requestSlotSwitch: (slot: 0 | 1 | 2) => void;
   enqueueInventoryAction: (action: InventoryActionRequest) => void;
@@ -307,10 +345,15 @@ interface GameStoreState {
 
 export const useGameStore = create<GameStoreState>((set) => ({
   mode: 'title',
+  gameMode: 'battle_royale',
+  lobbyTab: 'play',
   pointerLocked: false,
-  selectedSkinId: 'vanguard_olive',
+  selectedSkinId: initialProgression.equippedSkinId,
   fps: 60,
   settings: DEFAULT_SETTINGS,
+  cameraSensitivity: 1.0,
+  progression: initialProgression,
+  lastLevelUp: null,
   notifications: [],
   hud: {
     health: 100,
@@ -388,9 +431,17 @@ export const useGameStore = create<GameStoreState>((set) => ({
     result: null,
   },
   setMode: (mode) => set({ mode }),
+  setGameMode: (gameMode) => set({ gameMode }),
+  setLobbyTab: (lobbyTab) => set({ lobbyTab }),
   setPointerLocked: (pointerLocked) => set({ pointerLocked }),
-  setSelectedSkinId: (selectedSkinId) => set({ selectedSkinId }),
+  setSelectedSkinId: (selectedSkinId) =>
+    set((state) => {
+      const nextProg = { ...state.progression, equippedSkinId: selectedSkinId };
+      saveProgression(nextProg);
+      return { selectedSkinId, progression: nextProg };
+    }),
   setFps: (fps) => set({ fps }),
+  setCameraSensitivity: (cameraSensitivity) => set({ cameraSensitivity }),
   updateSettings: (partial) =>
     set((state) => ({
       settings: { ...state.settings, ...partial },
@@ -463,18 +514,178 @@ export const useGameStore = create<GameStoreState>((set) => ({
         },
       };
     }),
+  startTrainingMode: () =>
+    set((state) => {
+      brRuntime.active = false;
+      brRuntime.bots = [];
+      brRuntime.resetRequested = true;
+      playerTelemetry.teleportRequest = { x: 0, z: 60, yaw: Math.PI };
+      return {
+        mode: 'playing',
+        gameMode: 'training',
+        lastLevelUp: null,
+        notifications: [],
+        match: {
+          ...state.match,
+          active: false,
+          result: null,
+        },
+      };
+    }),
   finishMatch: (result) => {
     brRuntime.active = false;
     if (document.pointerLockElement) document.exitPointerLock();
-    set((state) => ({
-      mode: 'ended',
-      match: {
-        ...state.match,
-        active: false,
+    set((state) => {
+      const applied = applyMatchToProgression(
+        state.progression,
         result,
-      },
-    }));
+        state.combat.rangeHits,
+      );
+      return {
+        mode: 'ended',
+        progression: applied.next,
+        lastLevelUp: applied.leveledUp ? applied.newLevel : null,
+        match: {
+          ...state.match,
+          active: false,
+          result,
+        },
+      };
+    });
   },
+  unlockOrEquipSkin: (skinId) => {
+    let ok = false;
+    set((state) => {
+      const p = state.progression;
+      if (p.unlockedSkins.includes(skinId)) {
+        const next = { ...p, equippedSkinId: skinId };
+        saveProgression(next);
+        ok = true;
+        return { progression: next, selectedSkinId: skinId };
+      }
+      const def = OPERATIVE_SKINS.find((s) => s.id === skinId);
+      if (!def || p.lastCoins < def.priceCredits) return {};
+      const next = {
+        ...p,
+        lastCoins: p.lastCoins - def.priceCredits,
+        unlockedSkins: [...p.unlockedSkins, skinId],
+        equippedSkinId: skinId,
+      };
+      saveProgression(next);
+      ok = true;
+      return { progression: next, selectedSkinId: skinId };
+    });
+    return ok;
+  },
+  unlockOrEquipWeaponSkin: (skinId) => {
+    let ok = false;
+    set((state) => {
+      const p = state.progression;
+      if (p.unlockedWeaponSkins.includes(skinId)) {
+        const next = { ...p, equippedWeaponSkinId: skinId };
+        saveProgression(next);
+        ok = true;
+        return { progression: next };
+      }
+      const def = WEAPON_SKINS.find((s) => s.id === skinId);
+      if (!def || p.lastCoins < def.priceCredits) return {};
+      const next = {
+        ...p,
+        lastCoins: p.lastCoins - def.priceCredits,
+        unlockedWeaponSkins: [...p.unlockedWeaponSkins, skinId],
+        equippedWeaponSkinId: skinId,
+      };
+      saveProgression(next);
+      ok = true;
+      return { progression: next };
+    });
+    return ok;
+  },
+  unlockOrEquipAccessory: (accId, price) => {
+    let ok = false;
+    set((state) => {
+      const p = state.progression;
+      if (p.unlockedAccessories.includes(accId)) {
+        const next = { ...p, equippedAccessoryId: accId };
+        saveProgression(next);
+        ok = true;
+        return { progression: next };
+      }
+      if (p.lastCoins < price) return {};
+      const next = {
+        ...p,
+        lastCoins: p.lastCoins - price,
+        unlockedAccessories: [...p.unlockedAccessories, accId],
+        equippedAccessoryId: accId,
+      };
+      saveProgression(next);
+      ok = true;
+      return { progression: next };
+    });
+    return ok;
+  },
+  unlockOrEquipFrame: (frameId, price) => {
+    let ok = false;
+    set((state) => {
+      const p = state.progression;
+      if (p.unlockedFrames.includes(frameId)) {
+        const next = { ...p, equippedFrameId: frameId };
+        saveProgression(next);
+        ok = true;
+        return { progression: next };
+      }
+      if (p.lastCoins < price) return {};
+      const next = {
+        ...p,
+        lastCoins: p.lastCoins - price,
+        unlockedFrames: [...p.unlockedFrames, frameId],
+        equippedFrameId: frameId,
+      };
+      saveProgression(next);
+      ok = true;
+      return { progression: next };
+    });
+    return ok;
+  },
+  setEquippedTitle: (equippedTitle) =>
+    set((state) => {
+      const next = { ...state.progression, equippedTitle };
+      saveProgression(next);
+      return { progression: next };
+    }),
+  setPrimaryWeaponId: (primaryWeaponId) =>
+    set((state) => {
+      const next = { ...state.progression, primaryWeaponId };
+      saveProgression(next);
+      return { progression: next };
+    }),
+  claimMission: (missionId) => {
+    let ok = false;
+    set((state) => {
+      const p = state.progression;
+      if (p.claimedMissions.includes(missionId)) return {};
+      const m = MISSIONS.find((x) => x.id === missionId);
+      if (!m) return {};
+      if (getMissionProgress(p.stats, m.type) < m.target) return {};
+      const next = {
+        ...p,
+        xp: p.xp + m.xpReward,
+        lastCoins: p.lastCoins + m.creditReward,
+        claimedMissions: [...p.claimedMissions, missionId],
+      };
+      saveProgression(next);
+      ok = true;
+      return { progression: next };
+    });
+    return ok;
+  },
+  updateCallsign: (raw) =>
+    set((state) => {
+      const clean = raw.trim().toUpperCase().slice(0, 14) || 'WARDEN-1';
+      const next = { ...state.progression, callsign: clean };
+      saveProgression(next);
+      return { progression: next };
+    }),
   pushNotification: (n) =>
     set((state) => {
       const entry: ToastNotification = {

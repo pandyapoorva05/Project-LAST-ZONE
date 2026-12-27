@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { WeaponId } from '../types/game';
+import { WeaponId, WeaponSkin } from '../types/game';
 
 export interface WeaponMeshRig {
   group: THREE.Group;
@@ -8,6 +8,7 @@ export interface WeaponMeshRig {
   magMesh: THREE.Object3D | null;
   magRestY: number;
   accentColor: string;
+  applySkin: (skin: WeaponSkin) => void;
   dispose: () => void;
 }
 
@@ -333,6 +334,15 @@ export function createWeaponModel(weaponId: WeaponId): WeaponMeshRig {
     }
   });
 
+  const applySkin = (skin: WeaponSkin) => {
+    matMetal.color.set(skin.primaryColor);
+    matMetal.metalness = skin.metalness;
+    matMetal.roughness = skin.roughness;
+    matAlloy.color.set(skin.accentColor);
+    matAlloy.metalness = Math.min(0.9, skin.metalness + 0.08);
+    matAlloy.roughness = Math.max(0.2, skin.roughness - 0.06);
+  };
+
   return {
     group,
     muzzle,
@@ -340,6 +350,7 @@ export function createWeaponModel(weaponId: WeaponId): WeaponMeshRig {
     magMesh,
     magRestY,
     accentColor: accentHex,
+    applySkin,
     dispose: () => disposables.forEach((d) => d.dispose()),
   };
 }
