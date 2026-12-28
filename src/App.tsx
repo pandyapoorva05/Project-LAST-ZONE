@@ -1,4 +1,4 @@
-import React, { Component, ErrorInfo, ReactNode } from 'react';
+import React, { Component, ErrorInfo, ReactNode, useEffect, useState } from 'react';
 import { Canvas } from '@react-three/fiber';
 import * as THREE from 'three';
 import { BattleRoyaleWorld } from './components/BattleRoyaleWorld';
@@ -52,17 +52,30 @@ class SceneErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundar
 
 export function App() {
   const shadowsEnabled = useGameStore((s) => s.settings.shadowsEnabled);
+  const quality = useGameStore((s) => s.settings.graphicsQuality);
   const fov = useGameStore((s) => s.settings.fov);
+
+  const [sceneReady, setSceneReady] = useState(false);
+  const [hideLoader, setHideLoader] = useState(false);
+  const [contextLost, setContextLost] = useState(false);
+
+  const maxDpr = quality === 'low' ? 1.0 : quality === 'medium' ? 1.25 : 1.65;
+
+  useEffect(() => {
+    if (!sceneReady) return;
+    const timer = window.setTimeout(() => setHideLoader(true), 420);
+    return () => window.clearTimeout(timer);
+  }, [sceneReady]);
 
   return (
     <div className="app-viewport">
       <SceneErrorBoundary>
         <Canvas
           shadows={shadowsEnabled ? 'soft' : false}
-          dpr={[1, 1.75]}
+          dpr={[1, maxDpr]}
           camera={{ fov, near: 0.15, far: 620, position: [2, 6.8, 39] }}
           gl={{
-            antialias: true,
+            antialias: quality !== 'low',
             powerPreference: 'high-performance',
             toneMapping: THREE.ACESFilmicToneMapping,
             toneMappingExposure: 1.02,
@@ -70,7 +83,12 @@ export function App() {
           onCreated={({ gl }) => {
             gl.domElement.addEventListener('webglcontextlost', (e) => {
               e.preventDefault();
+              setContextLost(true);
             });
+            gl.domElement.addEventListener('webglcontextrestored', () => {
+              setContextLost(false);
+            });
+            window.requestAnimationFrame(() => setSceneReady(true));
           }}
         >
           <IronIsleWorld />
@@ -84,6 +102,44 @@ export function App() {
       <InventoryPanel />
       <OverlayMenus />
       <MatchResultsOverlay />
+
+      {/* WebGL Context Loss Recovery Banner */}
+      {contextLost && (
+        <div className="boot-loader">
+          <div className="tactical-panel tactical-clip error-card" style={{ textAlign: 'center' }}>
+            <h2 className="font-display">GRAPHICS CONTEXT LOST</h2>
+            <p className="font-mono" style={{ fontSize: 12, color: '#a4aaa3' }}>
+              GPU context was interrupted. Attempting automatic recovery...
+            </p>
+            <button
+              type="button"
+              className="btn-deploy tactical-clip-sm"
+              style={{ padding: '10px 20px', marginTop: 12 }}
+              onClick={() => window.location.reload()}
+            >
+              Reload Session
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Tactical Boot Loading Screen (smooth fade once 3D world initializes) */}
+      {!hideLoader && (
+        <div className={`boot-loader ${sceneReady ? 'fade-out' : ''}`}>
+          <div className="boot-card">
+            <div className="boot-kicker font-mono">INITIALIZING IRON ISLE</div>
+            <h1 className="boot-title font-display">
+              PROJECT: <span>LAST ZONE</span>
+            </h1>
+            <div className="boot-track">
+              <div className={`boot-fill ${sceneReady ? 'complete' : ''}`} />
+            </div>
+            <div className="boot-sub font-mono">
+              {sceneReady ? 'SYSTEMS ONLINE' : 'BUILDING TERRAIN, STRUCTURES & SHADERS...'}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

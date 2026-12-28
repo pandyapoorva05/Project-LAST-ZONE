@@ -172,25 +172,11 @@ export const BattleRoyaleWorld: React.FC = () => {
   const [botVersion, setBotVersion] = useState(0);
   const hudTimerRef = useRef(0);
 
-  // Sync AI bot spawn whenever a match resets
+  // Simulation tick during active Battle Royale match (bot spawning handled cleanly in subscribe below!)
   useFrame((_, rawDelta) => {
     const dt = Math.min(rawDelta, 0.05);
     const store = useGameStore.getState();
-    const { mode, settings } = store;
-
-    if (brRuntime.resetRequested && brRuntime.bots.length === 0) {
-      // Initial spawn handled below together with PlayerController reset
-    }
-
-    // Spawn fresh bot roster when match countdown starts
-    if (mode === 'countdown' && brRuntime.bots.length !== settings.botCount) {
-      brRuntime.bots = createAiBots(settings.botCount, settings.botDifficulty, world);
-      setBotVersion((v) => v + 1);
-    }
-    if (mode === 'countdown' && brRuntime.active && brRuntime.bots.length > 0 && brRuntime.elapsedTime === 0) {
-      // Also respawn if botVersion is 0
-      if (botVersion === 0) setBotVersion(1);
-    }
+    const { mode } = store;
 
     // Only simulate active Battle Royale match during playing / inventory
     if (!brRuntime.active || (mode !== 'playing' && mode !== 'inventory')) return;

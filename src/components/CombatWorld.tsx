@@ -359,10 +359,24 @@ const RangePlateMesh: React.FC<{ target: CombatTarget }> = ({ target }) => {
   );
 };
 
-/** Live ballistic tracers, surface impact bursts & momentary muzzle point light */
+/** Live ballistic tracers, surface impact bursts & momentary muzzle point light (shared pooled geometries — zero leaks!) */
 const CombatVfxLayer: React.FC = () => {
   const muzzleLightRef = useRef<THREE.PointLight>(null);
   const [renderTick, setRenderTick] = useState(0);
+
+  const shared = useMemo(() => {
+    const tracerGeo = new THREE.CylinderGeometry(0.018, 0.012, 1.0, 5);
+    const impactGeo = new THREE.DodecahedronGeometry(0.16, 0);
+    const up = new THREE.Vector3(0, 1, 0);
+    return { tracerGeo, impactGeo, up };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      shared.tracerGeo.dispose();
+      shared.impactGeo.dispose();
+    };
+  }, [shared]);
 
   useFrame((_, rawDelta) => {
     const dt = Math.min(rawDelta, 0.05);
@@ -386,6 +400,9 @@ const CombatVfxLayer: React.FC = () => {
 
     const prevT = combatRuntime.tracers.length;
     const prevI = combatRuntime.impacts.length;
+    // Cap max concurrent VFX bursts to keep frame times deterministic under heavy firefights
+    if (combatRuntime.tracers.length > 28) combatRuntime.tracers.splice(0, combatRuntime.tracers.length - 28);
+    if (combatRuntime.impacts.length > 32) combatRuntime.impacts.splice(0, combatRuntime.impacts.length - 32);
     combatRuntime.tracers = combatRuntime.tracers.filter((t) => now - t.bornAt < 110);
     combatRuntime.impacts = combatRuntime.impacts.filter((imp) => now - imp.bornAt < 280);
     if (
@@ -400,24 +417,33 @@ const CombatVfxLayer: React.FC = () => {
 
   void renderTick;
   const now = performance.now();
+  const sTmp = new THREE.Vector3();
+  const eTmp = new THREE.Vector3();
+  const dTmp = new THREE.Vector3();
+  const qTmp = new THREE.Quaternion();
 
   return (
     <group name="CombatVfx">
       <pointLight ref={muzzleLightRef} distance={9} decay={2} visible={false} />
       {combatRuntime.tracers.map((t) => {
-        const start = new THREE.Vector3(t.sx, t.sy, t.sz);
-        const end = new THREE.Vector3(t.ex, t.ey, t.ez);
-        const diff = end.clone().sub(start);
-        const len = Math.max(0.1, diff.length());
-        const mid = start.clone().addScaledVector(diff, 0.5);
-        const quat = new THREE.Quaternion().setFromUnitVectors(
-          new THREE.Vector3(0, 1, 0),
-          diff.normalize(),
-        );
+        sTmp.set(t.sx, t.sy, t.sz);
+        eTmp.set(t.ex, t.ey, t.ez);
+        dTmp.subVectors(eTmp, sTmp);
+        const len = Math.max(0.1, dTmp.length());
+        const mx = (t.sx + t.ex) * 0.5;
+        const my = (t.sy + t.ey) * 0.5;
+        const mz = (t.sz + t.ez) * 0.5;
+        dTmp.divideScalar(len);
+        qTmp.setFromUnitVectors(shared.up, dTmp);
         const alpha = Math.max(0, 1 - (now - t.bornAt) / 110);
         return (
-          <mesh key={t.id} position={mid} quaternion={quat}>
-            <cylinderGeometry args={[0.018, 0.012, len, 5]} />
+          <mesh
+            key={t.id}
+            geometry={shared.tracerGeo}
+            position={[mx, my, mz]}
+            quaternion={[qTmp.x, qTmp.y, qTmp.z, qTmp.w]}
+            scale={[1, len, 1]}
+          >
             <meshBasicMaterial
               color={t.color}
               transparent
@@ -430,7 +456,7 @@ const CombatVfxLayer: React.FC = () => {
       })}
       {combatRuntime.impacts.map((imp) => {
         const age = Math.min(1, (now - imp.bornAt) / 280);
-        const scale = 0.25 + age * 0.9;
+        const scale = 0.25 + age * 0.95;
         const isHot = imp.kind === 'metal' || imp.kind === 'target_body' || imp.kind === 'target_head';
         const col =
           imp.kind === 'target_head'
@@ -439,8 +465,7 @@ const CombatVfxLayer: React.FC = () => {
               ? '#f5c26b'
               : '#b5b0a2';
         return (
-          <mesh key={imp.id} position={[imp.x, imp.y, imp.z]} scale={scale}>
-            <dodecahedronGeometry args={[isHot ? 0.14 : 0.18, 0]} />
+          <mesh key={imp.id} geometry={shared.impactGeo} position={[imp.x, imp.y, imp.z]} scale={scale}>
             <meshBasicMaterial
               color={col}
               transparent

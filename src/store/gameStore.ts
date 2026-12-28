@@ -338,6 +338,7 @@ interface GameStoreState {
   setPrimaryWeaponId: (weaponId: WeaponId) => void;
   claimMission: (missionId: string) => boolean;
   updateCallsign: (callsign: string) => void;
+  restoreProgression: (data: PlayerProgressionData) => void;
   requestTeleport: (x: number, z: number, yaw?: number) => void;
   requestSlotSwitch: (slot: 0 | 1 | 2) => void;
   enqueueInventoryAction: (action: InventoryActionRequest) => void;
@@ -686,6 +687,10 @@ export const useGameStore = create<GameStoreState>((set) => ({
       saveProgression(next);
       return { progression: next };
     }),
+  restoreProgression: (data) => {
+    saveProgression(data);
+    set({ progression: data, selectedSkinId: data.equippedSkinId });
+  },
   pushNotification: (n) =>
     set((state) => {
       const entry: ToastNotification = {

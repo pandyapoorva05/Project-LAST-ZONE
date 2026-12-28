@@ -206,6 +206,61 @@ export function saveProgression(data: PlayerProgressionData): void {
   }
 }
 
+/** Serialize current progression as a formatted backup JSON string */
+export function exportProgressionJson(data: PlayerProgressionData): string {
+  return JSON.stringify(
+    {
+      schemaVersion: 1,
+      exportedAt: new Date().toISOString(),
+      game: 'PROJECT: LAST ZONE',
+      profile: data,
+    },
+    null,
+    2,
+  );
+}
+
+/** Safely validate & restore progression from an exported backup JSON string */
+export function importProgressionJson(raw: string): PlayerProgressionData | null {
+  try {
+    const parsed = JSON.parse(raw) as { profile?: Partial<PlayerProgressionData> } & Partial<PlayerProgressionData>;
+    const src = parsed.profile ?? parsed;
+    if (!src || typeof src !== 'object') return null;
+    const restored: PlayerProgressionData = {
+      ...DEFAULT_PROGRESSION,
+      ...src,
+      xp: typeof src.xp === 'number' && Number.isFinite(src.xp) ? Math.max(0, src.xp) : 0,
+      lastCoins:
+        typeof src.lastCoins === 'number' && Number.isFinite(src.lastCoins)
+          ? Math.max(0, Math.round(src.lastCoins))
+          : DEFAULT_PROGRESSION.lastCoins,
+      rankPoints:
+        typeof src.rankPoints === 'number' && Number.isFinite(src.rankPoints)
+          ? Math.max(0, Math.round(src.rankPoints))
+          : DEFAULT_PROGRESSION.rankPoints,
+      stats: { ...DEFAULT_PROGRESSION.stats, ...(src.stats ?? {}) },
+      unlockedSkins: Array.isArray(src.unlockedSkins)
+        ? Array.from(new Set(['vanguard_olive', 'ash_recon', ...src.unlockedSkins]))
+        : [...DEFAULT_PROGRESSION.unlockedSkins],
+      unlockedWeaponSkins: Array.isArray(src.unlockedWeaponSkins)
+        ? Array.from(new Set(['standard_steel', 'field_olive', ...src.unlockedWeaponSkins]))
+        : [...DEFAULT_PROGRESSION.unlockedWeaponSkins],
+      unlockedAccessories: Array.isArray(src.unlockedAccessories)
+        ? Array.from(new Set(['acc_none', ...src.unlockedAccessories]))
+        : [...DEFAULT_PROGRESSION.unlockedAccessories],
+      unlockedFrames: Array.isArray(src.unlockedFrames)
+        ? Array.from(new Set(['frame_steel', ...src.unlockedFrames]))
+        : [...DEFAULT_PROGRESSION.unlockedFrames],
+      claimedMissions: Array.isArray(src.claimedMissions) ? src.claimedMissions : [],
+      unlockedAchievements: Array.isArray(src.unlockedAchievements) ? src.unlockedAchievements : [],
+    };
+    saveProgression(restored);
+    return restored;
+  } catch {
+    return null;
+  }
+}
+
 /** Smooth leveling curve: returns current level, xp inside current level, needed xp, and 0..1 progress */
 export function getLevelForXp(totalXp: number): {
   level: number;

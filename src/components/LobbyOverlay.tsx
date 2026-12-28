@@ -30,9 +30,11 @@ import {
   ACCESSORIES,
   PLAYER_TITLES,
   PROFILE_FRAMES,
+  exportProgressionJson,
   getLevelForXp,
   getMissionProgress,
   getRankForPoints,
+  importProgressionJson,
 } from '../game/progression';
 import { playerTelemetry, useGameStore } from '../store/gameStore';
 import { BotDifficulty, LobbyTab } from '../types/game';
@@ -68,10 +70,43 @@ export const LobbyOverlay: React.FC = () => {
   const setPrimaryWeaponId = useGameStore((s) => s.setPrimaryWeaponId);
   const claimMission = useGameStore((s) => s.claimMission);
   const updateCallsign = useGameStore((s) => s.updateCallsign);
+  const restoreProgression = useGameStore((s) => s.restoreProgression);
 
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
   const [callsignDraft, setCallsignDraft] = useState(prog.callsign);
   const spinDragRef = useRef<{ active: boolean; lastX: number }>({ active: false, lastX: 0 });
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleExportSave = () => {
+    const json = exportProgressionJson(prog);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `project-last-zone-save-${prog.callsign.toLowerCase()}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    flash('Save backup exported (.json)');
+  };
+
+  const handleImportSave = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const restored = importProgressionJson(String(reader.result ?? ''));
+      if (restored) {
+        restoreProgression(restored);
+        setCallsignDraft(restored.callsign);
+        audioEngine.playPickup();
+        flash(`Restored save: ${restored.callsign}`);
+      } else {
+        flash('Invalid save backup file');
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
 
   const levelInfo = getLevelForXp(prog.xp);
   const rankInfo = getRankForPoints(prog.rankPoints);
@@ -735,6 +770,27 @@ export const LobbyOverlay: React.FC = () => {
                   {title}
                 </button>
               ))}
+            </div>
+
+            <div className="inv-sec-label font-mono" style={{ marginTop: 10 }}>SAVE BACKUP &amp; RESTORE</div>
+            <div className="save-backup-row">
+              <button type="button" className="btn-tactical tactical-clip-sm inv-drop-btn" onClick={handleExportSave}>
+                EXPORT SAVE (.JSON)
+              </button>
+              <button
+                type="button"
+                className="btn-tactical tactical-clip-sm inv-drop-btn"
+                onClick={() => fileInputRef.current?.click()}
+              >
+                RESTORE SAVE (.JSON)
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="application/json,.json"
+                style={{ display: 'none' }}
+                onChange={handleImportSave}
+              />
             </div>
           </div>
         )}
