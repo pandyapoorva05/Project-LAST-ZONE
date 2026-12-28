@@ -33,12 +33,14 @@ import {
   stepPlayerPhysics,
 } from '../game/physics';
 import { getWorldData } from '../game/worldData';
+import { isOutsideZone } from '../game/matchSystem';
 import {
   NearbyLootPrompt,
   PlayerMoveState,
   WeaponSlotState,
   brRuntime,
   combatRuntime,
+  matchStatsManager,
   playerTelemetry,
   useGameStore,
 } from '../store/gameStore';
@@ -878,12 +880,18 @@ export const PlayerController: React.FC = () => {
         if ((inv.items[usedId] ?? 0) > 0) {
           inv.items[usedId] -= 1;
 
+          let actualHeal = 0;
+          let actualArmor = 0;
           if (def.healAmount) {
+            const prevHp = playerTelemetry.health;
             playerTelemetry.health = Math.min(playerTelemetry.maxHealth, playerTelemetry.health + def.healAmount);
+            actualHeal = playerTelemetry.health - prevHp;
           }
           if (def.armorRestore) {
+            const prevArm = playerTelemetry.armor;
             const maxArm = getMaxArmor(inv.equipment);
             playerTelemetry.armor = Math.min(maxArm, playerTelemetry.armor + def.armorRestore);
+            actualArmor = playerTelemetry.armor - prevArm;
           }
           if (def.staminaAmount) {
             cam.stamina = Math.min(100, cam.stamina + def.staminaAmount);
@@ -894,6 +902,10 @@ export const PlayerController: React.FC = () => {
           }
           if (usedId === 'recon_beacon') {
             playerTelemetry.reconActiveUntil = nowMs + 15_000;
+            matchStatsManager.recordObjectiveCompleted('recon_scan', 'Tactical Recon Scan Deployed');
+          }
+          if (actualHeal > 0 || actualArmor > 0) {
+            matchStatsManager.recordHealingUsed(def.name, actualHeal, actualArmor);
           }
 
           audioEngine.playHeal();
@@ -967,6 +979,8 @@ export const PlayerController: React.FC = () => {
       if (cam.sprintExhausted && cam.stamina >= 22) cam.sprintExhausted = false;
     }
 
+    const prevPx = p.x;
+    const prevPz = p.z;
     const physOut = stepPlayerPhysics(
       p,
       { forward, right, sprint: canSprint, crouch: crouchKey, walk: walkKey, jumpPressed },
@@ -974,6 +988,11 @@ export const PlayerController: React.FC = () => {
       dt,
       world,
     );
+    if (brRuntime.active && (mode === 'playing' || mode === 'inventory')) {
+      const movedDist = Math.hypot(p.x - prevPx, p.z - prevPz);
+      const insideZone = !isOutsideZone(p.x, p.z, brRuntime.zoneRuntime.state);
+      matchStatsManager.recordMovement(movedDist, insideZone, dt);
+    }
 
     let moveState: PlayerMoveState = 'idle';
     if (!p.grounded) moveState = 'jumping';
@@ -1000,7 +1019,10 @@ export const PlayerController: React.FC = () => {
         cs.switchSwappedMesh = true;
         cs.activeSlot = cs.switchTargetSlot;
         const slot = cs.slots[cs.activeSlot];
-        if (slot) rig.equipWeapon(slot.weaponId);
+        if (slot) {
+          rig.equipWeapon(slot.weaponId);
+          matchStatsManager.recordWeaponSwitched(slot.weaponId);
+        }
       }
       if (prog >= 1) {
         cs.switching = false;
@@ -1069,6 +1091,7 @@ export const PlayerController: React.FC = () => {
         activeSlotObj.ammoInMag -= 1;
         cs.fireCooldown = 1 / activeWeapon.fireRate;
         cs.shotsFired += 1;
+        matchStatsManager.recordWeaponFired(activeSlotObj.weaponId);
 
         rig.triggerMuzzleFlash();
         rig.getMuzzleWorldPosition(tmpMuzzle);
@@ -1096,6 +1119,7 @@ export const PlayerController: React.FC = () => {
         let anyHeadshot = false;
         let anyKill = false;
         let totalDmgDealt = 0;
+        let lastVictimLabel: string | undefined;
 
         for (let pel = 0; pel < activeWeapon.pellets; pel++) {
           const sx = (Math.random() - 0.5) * 2 * baseSpread;
@@ -1166,6 +1190,7 @@ export const PlayerController: React.FC = () => {
                   bot.alive = false;
                   bot.deathTime = nowMs;
                   anyKill = true;
+                  lastVictimLabel = bot.callsign;
                   cs.targetsEliminated += 1;
                   brRuntime.playerKills += 1;
                   // Drop eliminated operative's weapon & a medkit onto the battlefield!
@@ -1222,6 +1247,13 @@ export const PlayerController: React.FC = () => {
 
         if (anyHit) {
           cs.shotsHit += 1;
+          matchStatsManager.recordShotHit({
+            weaponId: activeSlotObj.weaponId,
+            damage: totalDmgDealt,
+            headshot: anyHeadshot,
+            killed: anyKill,
+            victimLabel: lastVictimLabel,
+          });
           cs.hitMarkerTimer = 0.2;
           cs.hitMarkerHeadshot = anyHeadshot;
           cs.hitMarkerKill = anyKill;
@@ -1338,6 +1370,7 @@ export const PlayerController: React.FC = () => {
           cs.reloading = false;
           cs.switching = false;
           rig.equipWeapon(item.weaponId);
+          matchStatsManager.recordWeaponSwitched(item.weaponId);
           brRuntime.lootCollected += 1;
           audioEngine.playPickup();
           store.pushNotification({

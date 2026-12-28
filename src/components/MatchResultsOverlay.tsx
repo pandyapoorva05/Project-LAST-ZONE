@@ -1,19 +1,47 @@
 import React from 'react';
-import { Award, Clock, Crosshair, Package, Play, ShieldAlert, Skull, Trophy } from 'lucide-react';
+import {
+  Activity,
+  Award,
+  Clock,
+  Crosshair,
+  Film,
+  Home,
+  ShieldAlert,
+  Skull,
+  Trophy,
+} from 'lucide-react';
 import { audioEngine } from '../game/audio';
 import { formatClock } from '../game/matchSystem';
 import { useGameStore } from '../store/gameStore';
+import { AftermathDashboard } from './AftermathDashboard';
 
 export const MatchResultsOverlay: React.FC = () => {
   const mode = useGameStore((s) => s.mode);
   const result = useGameStore((s) => s.match.result);
+  const lastAftermath = useGameStore((s) => s.lastAftermath);
+  const resultsView = useGameStore((s) => s.resultsView);
+  const setResultsView = useGameStore((s) => s.setResultsView);
   const lastLevelUp = useGameStore((s) => s.lastLevelUp);
-  const startMatch = useGameStore((s) => s.startBattleRoyaleMatch);
   const setMode = useGameStore((s) => s.setMode);
 
   if (mode !== 'ended' || !result) return null;
 
+  if (resultsView === 'aftermath' && lastAftermath) {
+    return (
+      <AftermathDashboard
+        snapshot={lastAftermath}
+        onBackOverview={() => setResultsView('overview')}
+        onReturnLobby={() => {
+          setResultsView('overview');
+          setMode('title');
+        }}
+      />
+    );
+  }
+
   const isVictory = result.victory;
+  const totalPts = lastAftermath?.totalPoints ?? 0;
+  const gunEff = lastAftermath?.gunUseEfficiencyPct ?? null;
 
   return (
     <div className={`results-overlay ${isVictory ? 'victory' : 'defeat'}`}>
@@ -42,31 +70,33 @@ export const MatchResultsOverlay: React.FC = () => {
 
         <div className="results-stats-grid font-mono">
           <div className="res-stat">
+            <Clock size={16} color="#a4aaa3" />
+            <span className="res-label">SURVIVAL</span>
+            <strong className="res-val">
+              {lastAftermath?.survivalFormatted ?? formatClock(result.survivalTime)}
+            </strong>
+          </div>
+          <div className="res-stat">
             <Skull size={16} color="#d94a4a" />
             <span className="res-label">ELIMINATIONS</span>
             <strong className="res-val">{result.kills}</strong>
           </div>
           <div className="res-stat">
-            <Crosshair size={16} color="#c2b294" />
-            <span className="res-label">DAMAGE DEALT</span>
-            <strong className="res-val">{result.damageDealt}</strong>
+            <Award size={16} color="#e0b865" />
+            <span className="res-label">POINTS</span>
+            <strong className="res-val">{totalPts}</strong>
           </div>
           <div className="res-stat">
-            <Clock size={16} color="#6ca0cc" />
-            <span className="res-label">SURVIVAL TIME</span>
-            <strong className="res-val">{formatClock(result.survivalTime)}</strong>
-          </div>
-          <div className="res-stat">
-            <Package size={16} color="#8ea367" />
-            <span className="res-label">HEADSHOTS / LOOT</span>
-            <strong className="res-val">{result.headshots} / {result.lootCollected}</strong>
+            <Crosshair size={16} color="#8ea367" />
+            <span className="res-label">GUN EFFICIENCY</span>
+            <strong className="res-val">{gunEff === null ? 'N/A' : `${gunEff}%`}</strong>
           </div>
         </div>
 
         <div className="results-xp-bar font-mono">
           <div className="xp-badge">
             <Award size={18} color="#e0b865" />
-            <span>XP EARNED</span>
+            <span>MATCH REWARDS</span>
             <strong className="xp-num">+{result.xpEarned} XP</strong>
             {lastLevelUp !== null && (
               <span className="levelup-pill">LEVEL UP → LV.{lastLevelUp}</span>
@@ -80,27 +110,42 @@ export const MatchResultsOverlay: React.FC = () => {
           </div>
         </div>
 
-        <div className="results-actions">
+        {/* 3 Required Post-Match Options: AFTERMATH, REPLAY (placeholder), RETURN TO LOBBY */}
+        <div className="results-actions-3">
           <button
             type="button"
             className="btn-deploy tactical-clip res-btn-primary"
             onClick={() => {
               audioEngine.playUiClick();
-              startMatch();
+              setResultsView('aftermath');
             }}
           >
-            <Play size={16} fill="currentColor" />
-            <span>PLAY AGAIN</span>
+            <Activity size={16} />
+            <span>AFTERMATH</span>
           </button>
+
+          <button
+            type="button"
+            className="btn-tactical tactical-clip res-btn-replay"
+            disabled
+            title="Replay playback system coming soon"
+          >
+            <Film size={15} />
+            <span>REPLAY</span>
+            <span className="replay-soon font-mono">SOON</span>
+          </button>
+
           <button
             type="button"
             className="btn-tactical tactical-clip res-btn-secondary"
             onClick={() => {
               audioEngine.playUiClick();
+              setResultsView('overview');
               setMode('title');
             }}
           >
-            RETURN TO LOBBY
+            <Home size={15} />
+            <span>RETURN TO LOBBY</span>
           </button>
         </div>
       </div>

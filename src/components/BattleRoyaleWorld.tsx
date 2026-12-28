@@ -8,7 +8,7 @@ import { CharacterRig, createOperativeRig, updateOperativeAnimation } from '../g
 import { EQUIPMENT_ITEMS } from '../game/lootSystem';
 import { computeMatchResult, isOutsideZone, stepZone } from '../game/matchSystem';
 import { getWorldData } from '../game/worldData';
-import { brRuntime, combatRuntime, playerTelemetry, useGameStore } from '../store/gameStore';
+import { brRuntime, combatRuntime, matchStatsManager, playerTelemetry, useGameStore } from '../store/gameStore';
 import { WeaponId } from '../types/game';
 
 /** Single articulated 3D AI Operative visual + diegetic HP bar */
@@ -182,11 +182,14 @@ export const BattleRoyaleWorld: React.FC = () => {
     if (!brRuntime.active || (mode !== 'playing' && mode !== 'inventory')) return;
 
     brRuntime.elapsedTime += dt;
+    matchStatsManager.syncTime(brRuntime.elapsedTime);
 
     // 1. Step shrinking safe zone
     const zoneEvt = stepZone(brRuntime.zoneRuntime, dt);
     const zState = brRuntime.zoneRuntime.state;
+    const playerOutside = isOutsideZone(playerTelemetry.x, playerTelemetry.z, zState);
     if (zoneEvt.shrinkingStarted) {
+      matchStatsManager.recordZoneChange(zState.phase, true);
       store.pushNotification({
         title: `ZONE PHASE ${zState.phase} SHRINKING`,
         detail: `Move inside the safe circle (${zState.damagePerSec} dmg/s)`,
@@ -194,6 +197,10 @@ export const BattleRoyaleWorld: React.FC = () => {
         kind: 'warn',
       });
     } else if (zoneEvt.phaseChanged) {
+      matchStatsManager.recordZoneChange(zState.phase, false);
+      if (zState.phase === 2 && !playerOutside) {
+        matchStatsManager.recordObjectiveCompleted('phase1_zone', 'Survived Zone Phase 1');
+      }
       store.pushNotification({
         title: `NEW SAFE ZONE // PHASE ${zState.phase}`,
         detail: `Next shrink in ${Math.round(zState.timer)}s`,
@@ -203,9 +210,10 @@ export const BattleRoyaleWorld: React.FC = () => {
     }
 
     // 2. Apply safe-zone hazard damage to player
-    const playerOutside = isOutsideZone(playerTelemetry.x, playerTelemetry.z, zState);
     if (playerOutside && brRuntime.playerAlive) {
-      playerTelemetry.health = Math.max(0, playerTelemetry.health - zState.damagePerSec * dt);
+      const zoneDmg = zState.damagePerSec * dt;
+      playerTelemetry.health = Math.max(0, playerTelemetry.health - zoneDmg);
+      matchStatsManager.recordDamageReceived(zoneDmg, 'zone');
       playerTelemetry.pendingHurtFlash = Math.max(playerTelemetry.pendingHurtFlash, 0.25);
       if (playerTelemetry.health <= 0) {
         brRuntime.playerAlive = false;
@@ -269,6 +277,7 @@ export const BattleRoyaleWorld: React.FC = () => {
         const armorAbsorb = Math.min(playerTelemetry.armor, Math.round(dmg * 0.55));
         playerTelemetry.armor = Math.max(0, playerTelemetry.armor - armorAbsorb);
         playerTelemetry.health = Math.max(0, playerTelemetry.health - (dmg - armorAbsorb));
+        matchStatsManager.recordDamageReceived(dmg, 'enemy');
         playerTelemetry.pendingHurtFlash = 0.85;
 
         if (playerTelemetry.health <= 0) {

@@ -16,6 +16,11 @@ import {
 } from '../game/lootSystem';
 import { InternalZoneRuntime, createInitialZone } from '../game/matchSystem';
 import {
+  AftermathSnapshot,
+  MatchStatisticsManager,
+  loadAftermathHistory,
+} from '../game/matchStatisticsManager';
+import {
   AccessoryId,
   PlayerProgressionData,
   ProfileFrameId,
@@ -183,6 +188,10 @@ export type InventoryActionRequest =
 
 const initialLootGen = generateMatchLoot();
 const initialProgression = loadProgression();
+const initialAftermathHistory = loadAftermathHistory();
+
+/** Centralized singleton match statistics manager (reset on every match start, finalized strictly once) */
+export const matchStatsManager = new MatchStatisticsManager();
 
 const INITIAL_GEAR: EquippedGearState = {
   vest: 'vest_lv1',
@@ -311,8 +320,12 @@ interface GameStoreState {
   match: MatchHudState;
   progression: PlayerProgressionData;
   lastLevelUp: number | null;
+  resultsView: 'overview' | 'aftermath';
+  lastAftermath: AftermathSnapshot | null;
+  aftermathHistory: AftermathSnapshot[];
   notifications: ToastNotification[];
   setMode: (mode: AppMode) => void;
+  setResultsView: (view: 'overview' | 'aftermath') => void;
   setGameMode: (gm: GameMode) => void;
   setLobbyTab: (tab: LobbyTab) => void;
   setPointerLocked: (locked: boolean) => void;
@@ -355,6 +368,9 @@ export const useGameStore = create<GameStoreState>((set) => ({
   cameraSensitivity: 1.0,
   progression: initialProgression,
   lastLevelUp: null,
+  resultsView: 'overview',
+  lastAftermath: initialAftermathHistory[0] ?? null,
+  aftermathHistory: initialAftermathHistory,
   notifications: [],
   hud: {
     health: 100,
@@ -432,6 +448,7 @@ export const useGameStore = create<GameStoreState>((set) => ({
     result: null,
   },
   setMode: (mode) => set({ mode }),
+  setResultsView: (resultsView) => set({ resultsView }),
   setGameMode: (gameMode) => set({ gameMode }),
   setLobbyTab: (lobbyTab) => set({ lobbyTab }),
   setPointerLocked: (pointerLocked) => set({ pointerLocked }),
@@ -495,8 +512,16 @@ export const useGameStore = create<GameStoreState>((set) => ({
       brRuntime.zoneWarnedShrink = false;
       brRuntime.resetRequested = true;
 
+      // Reset & start fresh MatchStatisticsManager session
+      matchStatsManager.startMatch({
+        mode: 'battle_royale',
+        totalSurvivors: total,
+        startingWeaponId: state.progression.primaryWeaponId,
+      });
+
       return {
         mode: 'countdown',
+        resultsView: 'overview',
         notifications: [],
         match: {
           active: true,
@@ -537,6 +562,19 @@ export const useGameStore = create<GameStoreState>((set) => ({
     brRuntime.active = false;
     if (document.pointerLockElement) document.exitPointerLock();
     set((state) => {
+      // Idempotent finalization: runs EXACTLY ONCE per match and persists to history before showing results
+      const finalized = matchStatsManager.finalizeMatch({
+        victory: result.victory,
+        placement: result.placement,
+        totalSurvivors: result.totalSurvivors,
+        survivalSeconds: result.survivalTime,
+        reason: result.reason,
+      });
+      const updatedHistory = [
+        finalized,
+        ...state.aftermathHistory.filter((s) => s.matchId !== finalized.matchId),
+      ].slice(0, 20);
+
       const applied = applyMatchToProgression(
         state.progression,
         result,
@@ -544,6 +582,9 @@ export const useGameStore = create<GameStoreState>((set) => ({
       );
       return {
         mode: 'ended',
+        resultsView: 'overview',
+        lastAftermath: finalized,
+        aftermathHistory: updatedHistory,
         progression: applied.next,
         lastLevelUp: applied.leveledUp ? applied.newLevel : null,
         match: {
