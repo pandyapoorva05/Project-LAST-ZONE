@@ -5,6 +5,7 @@ import {
   Check,
   Coins,
   Crosshair,
+  Film,
   Lock,
   Play,
   RotateCw,
@@ -38,6 +39,7 @@ import {
 } from '../game/progression';
 import { playerTelemetry, useGameStore } from '../store/gameStore';
 import { BotDifficulty, LobbyTab } from '../types/game';
+import { ReplayLibraryPanel } from './ReplayLibraryPanel';
 
 const TABS: Array<{ id: LobbyTab; label: string; icon: React.ReactNode }> = [
   { id: 'play', label: 'PLAY', icon: <Play size={13} /> },
@@ -45,6 +47,7 @@ const TABS: Array<{ id: LobbyTab; label: string; icon: React.ReactNode }> = [
   { id: 'loadout', label: 'LOADOUT', icon: <Crosshair size={13} /> },
   { id: 'inventory', label: 'LOCKER', icon: <Backpack size={13} /> },
   { id: 'missions', label: 'MISSIONS', icon: <Target size={13} /> },
+  { id: 'replays', label: 'REPLAYS', icon: <Film size={13} /> },
   { id: 'profile', label: 'PROFILE', icon: <Award size={13} /> },
   { id: 'settings', label: 'SETTINGS', icon: <SlidersHorizontal size={13} /> },
 ];
@@ -848,7 +851,7 @@ export const LobbyOverlay: React.FC = () => {
               <label className="toggle-item"><input type="checkbox" checked={settings.invertY} onChange={(e) => updateSettings({ invertY: e.target.checked })} /><span>Invert Mouse Y</span></label>
             </div>
 
-            <div className="inv-sec-label font-mono" style={{ marginTop: 6 }}>CONTROLS</div>
+                <div className="inv-sec-label font-mono" style={{ marginTop: 6 }}>CONTROLS</div>
             <div className="controls-legend tactical-panel tactical-clip-sm">
               <span><kbd>WASD</kbd> Move</span>
               <span><kbd>SHIFT</kbd> Sprint</span>
@@ -863,6 +866,13 @@ export const LobbyOverlay: React.FC = () => {
               <span><kbd>4-9</kbd> Heal/Use</span>
               <span><kbd>ESC</kbd> Pause</span>
             </div>
+          </div>
+        )}
+
+        {/* ===================== REPLAYS ===================== */}
+        {lobbyTab === 'replays' && (
+          <div className="lobby-section">
+            <ReplayLibraryPanel returnMode="title" compact />
           </div>
         )}
       </main>

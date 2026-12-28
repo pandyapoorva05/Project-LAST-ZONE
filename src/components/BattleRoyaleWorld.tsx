@@ -8,7 +8,14 @@ import { CharacterRig, createOperativeRig, updateOperativeAnimation } from '../g
 import { EQUIPMENT_ITEMS } from '../game/lootSystem';
 import { computeMatchResult, isOutsideZone, stepZone } from '../game/matchSystem';
 import { getWorldData } from '../game/worldData';
-import { brRuntime, combatRuntime, matchStatsManager, playerTelemetry, useGameStore } from '../store/gameStore';
+import {
+  brRuntime,
+  combatRuntime,
+  matchStatsManager,
+  playerTelemetry,
+  replayManager,
+  useGameStore,
+} from '../store/gameStore';
 import { WeaponId } from '../types/game';
 
 /** Single articulated 3D AI Operative visual + diegetic HP bar */
@@ -39,8 +46,12 @@ const AiBotMesh: React.FC<{ bot: AiBot }> = ({ bot }) => {
     const rig = rigRef.current;
     if (!rig) return;
 
-    rig.root.visible = bot.alive;
-    if (!bot.alive) return;
+    const isReplay = useGameStore.getState().mode === 'replay';
+    rig.root.visible = bot.alive && !isReplay;
+    if (!bot.alive || isReplay) {
+      if (hpGroupRef.current) hpGroupRef.current.visible = false;
+      return;
+    }
 
     rig.root.position.set(bot.x, bot.y, bot.z);
     rig.root.rotation.y = bot.yaw;
@@ -152,8 +163,9 @@ const SafeZoneWall: React.FC = () => {
     const dt = Math.min(rawDelta, 0.05);
     mat.uniforms.uTime.value += dt;
     const z = brRuntime.zoneRuntime.state;
+    const isReplay = useGameStore.getState().mode === 'replay';
     if (meshRef.current) {
-      meshRef.current.visible = brRuntime.active && z.radius > 0.2;
+      meshRef.current.visible = !isReplay && brRuntime.active && z.radius > 0.2;
       meshRef.current.position.set(z.centerX, 34, z.centerZ);
       meshRef.current.scale.set(z.radius, 1, z.radius);
     }
@@ -190,6 +202,12 @@ export const BattleRoyaleWorld: React.FC = () => {
     const playerOutside = isOutsideZone(playerTelemetry.x, playerTelemetry.z, zState);
     if (zoneEvt.shrinkingStarted) {
       matchStatsManager.recordZoneChange(zState.phase, true);
+      replayManager.recorder.recordEvent({
+        t: brRuntime.elapsedTime,
+        type: 'zone_shift',
+        label: `Zone Phase ${zState.phase} Shrinking`,
+        detail: `Move inside safe perimeter`,
+      });
       store.pushNotification({
         title: `ZONE PHASE ${zState.phase} SHRINKING`,
         detail: `Move inside the safe circle (${zState.damagePerSec} dmg/s)`,
@@ -198,6 +216,12 @@ export const BattleRoyaleWorld: React.FC = () => {
       });
     } else if (zoneEvt.phaseChanged) {
       matchStatsManager.recordZoneChange(zState.phase, false);
+      replayManager.recorder.recordEvent({
+        t: brRuntime.elapsedTime,
+        type: 'zone_shift',
+        label: `Safe Zone Phase ${zState.phase}`,
+        detail: `Next shrink in ${Math.round(zState.timer)}s`,
+      });
       if (zState.phase === 2 && !playerOutside) {
         matchStatsManager.recordObjectiveCompleted('phase1_zone', 'Survived Zone Phase 1');
       }
@@ -265,6 +289,21 @@ export const BattleRoyaleWorld: React.FC = () => {
         });
         audioEngine.playGunshot(WEAPONS[sh.weaponId].category, distToPlayer);
       }
+      replayManager.recorder.recordEvent({
+        t: brRuntime.elapsedTime,
+        type: 'shot',
+        label: `${sh.shooterName} fired`,
+        actorName: sh.shooterName,
+        weaponId: sh.weaponId,
+        sx: sh.sx,
+        sy: sh.sy,
+        sz: sh.sz,
+        ex: sh.ex,
+        ey: sh.ey,
+        ez: sh.ez,
+        color: '#ff7052',
+        isPlayerInvolved: sh.hitPlayer,
+      });
 
       if (sh.hitPlayer && brRuntime.playerAlive) {
         // Apply helmet headshot mitigation + ballistic vest armor absorption!
@@ -278,11 +317,35 @@ export const BattleRoyaleWorld: React.FC = () => {
         playerTelemetry.armor = Math.max(0, playerTelemetry.armor - armorAbsorb);
         playerTelemetry.health = Math.max(0, playerTelemetry.health - (dmg - armorAbsorb));
         matchStatsManager.recordDamageReceived(dmg, 'enemy');
+        replayManager.recorder.recordEvent({
+          t: brRuntime.elapsedTime,
+          type: 'damage',
+          label: `Hit by ${sh.shooterName}`,
+          detail: `-${dmg} dmg${sh.headshot ? ' (Headshot)' : ''}`,
+          actorName: sh.shooterName,
+          targetId: 'player',
+          targetName: store.progression.callsign,
+          weaponId: sh.weaponId,
+          damage: dmg,
+          headshot: sh.headshot,
+          isPlayerInvolved: true,
+        });
         playerTelemetry.pendingHurtFlash = 0.85;
 
         if (playerTelemetry.health <= 0) {
           brRuntime.playerAlive = false;
           brRuntime.lastKillerName = sh.shooterName;
+          replayManager.recorder.recordEvent({
+            t: brRuntime.elapsedTime,
+            type: 'elimination',
+            label: `${sh.shooterName} eliminated ${store.progression.callsign}`,
+            actorName: sh.shooterName,
+            targetId: 'player',
+            targetName: store.progression.callsign,
+            weaponId: sh.weaponId,
+            headshot: sh.headshot,
+            isPlayerInvolved: true,
+          });
           store.pushKillFeed({
             killer: sh.shooterName,
             victim: 'WARDEN-1',
@@ -294,9 +357,20 @@ export const BattleRoyaleWorld: React.FC = () => {
       }
     }
 
-    // Push bot eliminations to kill feed
+    // Push bot eliminations to kill feed & replay timeline
     for (let i = 0; i < aiOut.eliminations.length; i++) {
       const el = aiOut.eliminations[i];
+      if (!el.isPlayerKiller) {
+        replayManager.recorder.recordEvent({
+          t: brRuntime.elapsedTime,
+          type: 'elimination',
+          label: `${el.killerName} eliminated ${el.victimName}`,
+          actorName: el.killerName,
+          targetName: el.victimName,
+          headshot: el.headshot,
+          isPlayerInvolved: false,
+        });
+      }
       store.pushKillFeed({
         killer: el.killerName,
         victim: el.victimName,
@@ -309,6 +383,35 @@ export const BattleRoyaleWorld: React.FC = () => {
     // 4. Compute alive count & check match end (Victory or Defeat!)
     const aliveBots = brRuntime.bots.reduce((acc, b) => acc + (b.alive ? 1 : 0), 0);
     const aliveTotal = aliveBots + (brRuntime.playerAlive ? 1 : 0);
+
+    // Sample compact replay snapshot (~10 Hz throttled internally)
+    const activeSlot = store.combat.slots[store.combat.activeSlot];
+    replayManager.recorder.sampleFrame({
+      elapsedSec: brRuntime.elapsedTime,
+      player: {
+        x: playerTelemetry.x,
+        y: playerTelemetry.y,
+        z: playerTelemetry.z,
+        yaw: playerTelemetry.yaw,
+        pitch: playerTelemetry.pitch,
+        charYaw: playerTelemetry.charYaw,
+        speed: playerTelemetry.speed,
+        vy: playerTelemetry.vy,
+        grounded: playerTelemetry.grounded,
+        crouching: playerTelemetry.stance === 'crouching',
+        aiming: playerTelemetry.aiming,
+        moveState: playerTelemetry.moveState,
+        weaponId: playerTelemetry.activeWeaponId,
+        ammoInMag: activeSlot?.ammoInMag ?? 0,
+        reloading: store.combat.reloading,
+        health: playerTelemetry.health,
+        armor: playerTelemetry.armor,
+        alive: brRuntime.playerAlive,
+      },
+      bots: brRuntime.bots,
+      zone: zState,
+      aliveCount: aliveTotal,
+    });
 
     if (!brRuntime.playerAlive) {
       const placement = aliveBots + 1;
@@ -374,7 +477,45 @@ export const BattleRoyaleWorld: React.FC = () => {
         brRuntime.bots = createAiBots(state.settings.botCount, state.settings.botDifficulty, world);
         setBotVersion((v) => v + 1);
       }
+      if (state.mode === 'playing' && prev.mode === 'countdown' && brRuntime.active) {
+        const activeSlot = state.combat.slots[state.combat.activeSlot];
+        replayManager.recorder.start({
+          matchId: matchStatsManager.getMatchId() || `match_${Date.now().toString(36)}`,
+          mapId: 'iron_isle',
+          mapName: 'IRON ISLE',
+          mode: 'battle_royale',
+          playerCallsign: state.progression.callsign,
+          playerSkinId: state.progression.equippedSkinId,
+          playerWeaponSkinId: state.progression.equippedWeaponSkinId,
+          playerAccessoryId: state.progression.equippedAccessoryId,
+          totalSurvivors: brRuntime.totalSurvivors,
+          botDifficulty: state.settings.botDifficulty,
+          bots: brRuntime.bots,
+          initialPlayer: {
+            x: playerTelemetry.x,
+            y: playerTelemetry.y,
+            z: playerTelemetry.z,
+            yaw: playerTelemetry.yaw,
+            pitch: playerTelemetry.pitch,
+            charYaw: playerTelemetry.charYaw,
+            speed: playerTelemetry.speed,
+            vy: playerTelemetry.vy,
+            grounded: playerTelemetry.grounded,
+            crouching: playerTelemetry.stance === 'crouching',
+            aiming: playerTelemetry.aiming,
+            moveState: playerTelemetry.moveState,
+            weaponId: playerTelemetry.activeWeaponId,
+            ammoInMag: activeSlot?.ammoInMag ?? 0,
+            reloading: state.combat.reloading,
+            health: playerTelemetry.health,
+            armor: playerTelemetry.armor,
+            alive: brRuntime.playerAlive,
+          },
+          initialZone: brRuntime.zoneRuntime.state,
+        });
+      }
       if (state.mode === 'title' && prev.mode !== 'title') {
+        replayManager.recorder.abort();
         brRuntime.active = false;
         brRuntime.bots = [];
         setBotVersion((v) => v + 1);

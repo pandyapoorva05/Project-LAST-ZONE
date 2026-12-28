@@ -6,6 +6,7 @@ export type LobbyTab =
   | 'loadout'
   | 'inventory'
   | 'missions'
+  | 'replays'
   | 'profile'
   | 'settings';
 

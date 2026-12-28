@@ -217,6 +217,10 @@ export class MatchStatisticsManager {
     return this.lastSnapshot;
   }
 
+  public getMatchId(): string {
+    return this.matchId;
+  }
+
   private getOrCreateWeapon(weaponId: WeaponId): MutableWeaponAccumulator {
     let acc = this.weapons.get(weaponId);
     if (!acc) {

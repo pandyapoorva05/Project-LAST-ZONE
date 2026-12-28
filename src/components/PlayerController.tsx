@@ -43,6 +43,7 @@ import {
   combatRuntime,
   matchStatsManager,
   playerTelemetry,
+  replayManager,
   useGameStore,
 } from '../store/gameStore';
 import { AmmoType, WeaponId } from '../types/game';
@@ -638,6 +639,13 @@ export const PlayerController: React.FC = () => {
 
     const store = useGameStore.getState();
     const { mode, settings } = store;
+
+    // Complete isolation during Replay mode: hide live rig and freeze live input/physics/camera
+    if (mode === 'replay') {
+      rig.root.visible = false;
+      return;
+    }
+    rig.root.visible = true;
     const p = physicsRef.current;
     const cam = camStateRef.current;
     const cs = combatRef.current;
@@ -934,6 +942,17 @@ export const PlayerController: React.FC = () => {
           }
           if (actualHeal > 0 || actualArmor > 0) {
             matchStatsManager.recordHealingUsed(def.name, actualHeal, actualArmor);
+            replayManager.recorder.recordEvent({
+              t: brRuntime.elapsedTime,
+              type: 'healing',
+              label: `Used ${def.name}`,
+              detail: [actualHeal > 0 ? `+${actualHeal} HP` : '', actualArmor > 0 ? `+${actualArmor} ARM` : '']
+                .filter(Boolean)
+                .join(' · '),
+              actorId: 'player',
+              actorName: store.progression.callsign,
+              isPlayerInvolved: true,
+            });
           }
 
           audioEngine.playHeal();
@@ -1050,6 +1069,15 @@ export const PlayerController: React.FC = () => {
         if (slot) {
           rig.equipWeapon(slot.weaponId);
           matchStatsManager.recordWeaponSwitched(slot.weaponId);
+          replayManager.recorder.recordEvent({
+            t: brRuntime.elapsedTime,
+            type: 'weapon_switch',
+            label: `Switched to ${WEAPONS[slot.weaponId].code}`,
+            actorId: 'player',
+            actorName: store.progression.callsign,
+            weaponId: slot.weaponId,
+            isPlayerInvolved: true,
+          });
         }
       }
       if (prog >= 1) {
@@ -1077,6 +1105,15 @@ export const PlayerController: React.FC = () => {
         weaponId: activeSlotObj.weaponId,
         ammoInMag: activeSlotObj.ammoInMag,
         magSize: activeWeapon.magSize,
+      });
+      replayManager.recorder.recordEvent({
+        t: brRuntime.elapsedTime,
+        type: 'reload',
+        label: `Reloading ${activeWeapon.code}`,
+        actorId: 'player',
+        actorName: store.progression.callsign,
+        weaponId: activeSlotObj.weaponId,
+        isPlayerInvolved: true,
       });
       cs.reloading = true;
       cs.reloadElapsed = 0;
@@ -1207,6 +1244,28 @@ export const PlayerController: React.FC = () => {
             bornAt: nowMs,
           });
 
+          if (pel === 0 || hit?.botId) {
+            replayManager.recorder.recordEvent({
+              t: brRuntime.elapsedTime,
+              type: 'shot',
+              label: `${store.progression.callsign} fired ${activeWeapon.code}`,
+              actorId: 'player',
+              actorName: store.progression.callsign,
+              weaponId: activeSlotObj.weaponId,
+              isPlayerInvolved: true,
+              sx: tmpMuzzle.x,
+              sy: tmpMuzzle.y,
+              sz: tmpMuzzle.z,
+              ex: endPoint.x,
+              ey: endPoint.y,
+              ez: endPoint.z,
+              color: rig.getMuzzleAccentColor(),
+              ix: hit?.point.x,
+              iy: hit?.point.y,
+              iz: hit?.point.z,
+            });
+          }
+
           if (hit) {
             combatRuntime.impacts.push({
               id: combatRuntime.nextVfxId++,
@@ -1310,6 +1369,7 @@ export const PlayerController: React.FC = () => {
         if (anyHit) {
           cs.shotsHit += 1;
           if (botPelletsHit > 0) {
+            const avgHitDist = botHitDistSum / botPelletsHit;
             matchStatsManager.recordShotHit({
               weaponId: activeSlotObj.weaponId,
               damage: botDmgDealt,
@@ -1317,8 +1377,24 @@ export const PlayerController: React.FC = () => {
               killed: botAnyKill,
               victimLabel: lastVictimLabel,
               pelletsHit: botPelletsHit,
-              engagementDistanceMeters: botHitDistSum / botPelletsHit,
+              engagementDistanceMeters: avgHitDist,
               eligibleTarget: true,
+            });
+            replayManager.recorder.recordEvent({
+              t: brRuntime.elapsedTime,
+              type: botAnyKill ? 'elimination' : 'damage',
+              label: botAnyKill
+                ? `${store.progression.callsign} eliminated ${lastVictimLabel ?? 'Hostile'}`
+                : `${store.progression.callsign} hit hostile (-${botDmgDealt})`,
+              detail: `${activeWeapon.code}${botAnyHeadshot ? ' · Headshot' : ''} · ${Math.round(avgHitDist)}m`,
+              actorId: 'player',
+              actorName: store.progression.callsign,
+              targetName: lastVictimLabel,
+              weaponId: activeSlotObj.weaponId,
+              damage: botDmgDealt,
+              headshot: botAnyHeadshot,
+              distanceMeters: avgHitDist,
+              isPlayerInvolved: true,
             });
           }
           cs.hitMarkerTimer = 0.2;
@@ -1446,6 +1522,19 @@ export const PlayerController: React.FC = () => {
           gueTelemetryRef.current.pendingPitchDelta = 0;
           rig.equipWeapon(item.weaponId);
           matchStatsManager.recordWeaponSwitched(item.weaponId);
+          replayManager.recorder.recordEvent({
+            t: brRuntime.elapsedTime,
+            type: item.rarity === 'elite' || item.rarity === 'veteran' ? 'rare_loot' : 'weapon_switch',
+            label:
+              item.rarity === 'elite' || item.rarity === 'veteran'
+                ? `Picked up ${pickedDef.name}`
+                : `Equipped ${pickedDef.code}`,
+            detail: item.rarity.toUpperCase(),
+            actorId: 'player',
+            actorName: store.progression.callsign,
+            weaponId: item.weaponId,
+            isPlayerInvolved: true,
+          });
           brRuntime.lootCollected += 1;
           audioEngine.playPickup();
           store.pushNotification({

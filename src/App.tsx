@@ -9,6 +9,8 @@ import { IronIsleWorld } from './components/IronIsleWorld';
 import { MatchResultsOverlay } from './components/MatchResultsOverlay';
 import { OverlayMenus } from './components/OverlayMenus';
 import { PlayerController } from './components/PlayerController';
+import { ReplayHud } from './components/ReplayHud';
+import { ReplayWorld } from './components/ReplayWorld';
 import { useGameStore } from './store/gameStore';
 
 interface ErrorBoundaryState {
@@ -54,6 +56,7 @@ export function App() {
   const shadowsEnabled = useGameStore((s) => s.settings.shadowsEnabled);
   const quality = useGameStore((s) => s.settings.graphicsQuality);
   const fov = useGameStore((s) => s.settings.fov);
+  const mode = useGameStore((s) => s.mode);
 
   const [sceneReady, setSceneReady] = useState(false);
   const [hideLoader, setHideLoader] = useState(false);
@@ -95,6 +98,7 @@ export function App() {
           <CombatWorld />
           <BattleRoyaleWorld />
           <PlayerController />
+          {mode === 'replay' && <ReplayWorld />}
         </Canvas>
       </SceneErrorBoundary>
 
@@ -102,6 +106,7 @@ export function App() {
       <InventoryPanel />
       <OverlayMenus />
       <MatchResultsOverlay />
+      <ReplayHud />
 
       {/* WebGL Context Loss Recovery Banner */}
       {contextLost && (

@@ -3857,3 +3857,623 @@ input[type='range'].tactical-slider::-webkit-slider-thumb {
   padding-top: 6px;
   border-top: 1px solid rgba(140, 150, 142, 0.12);
 }
+
+
+/* ==================== REPLAY SYSTEM, HUD, TIMELINE & LIBRARY ==================== */
+
+.am-tl-dot.clickable {
+  cursor: pointer;
+  transition: transform 0.15s ease;
+}
+
+.am-tl-dot.clickable:hover {
+  transform: translateX(-50%) scale(1.35);
+}
+
+.am-tl-row.clickable {
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.am-tl-row.clickable:hover {
+  border-color: rgba(142, 163, 103, 0.5);
+  background: rgba(142, 163, 103, 0.08);
+}
+
+.res-btn-replay-active {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 13px 14px;
+  font-size: 16px;
+  border-color: rgba(142, 163, 103, 0.45);
+  color: #dfe6d5;
+}
+
+.res-btn-replay-active:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.results-lib-row {
+  display: flex;
+  justify-content: center;
+  margin-top: -2px;
+}
+
+.rpl-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: none;
+  border: none;
+  color: #a4aaa3;
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  cursor: pointer;
+  padding: 4px 8px;
+}
+
+.rpl-link-btn:hover {
+  color: #e0b865;
+}
+
+/* Replay Playback HUD */
+.rpl-hud-root {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 55;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 12px 14px;
+}
+
+.rpl-hud-root > * {
+  pointer-events: auto;
+}
+
+.rpl-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 14px;
+  flex-wrap: wrap;
+}
+
+.rpl-top-left {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rpl-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: #eceee9;
+}
+
+.rpl-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #c4544b;
+  box-shadow: 0 0 8px rgba(196, 84, 75, 0.7);
+}
+
+.rpl-match-meta {
+  display: flex;
+  gap: 6px;
+  font-size: 9px;
+  color: var(--text-secondary);
+}
+
+.rpl-cam-bar {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.rpl-cam-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  background: rgba(18, 21, 19, 0.85);
+  color: #a4aaa3;
+  border: 1px solid rgba(140, 150, 142, 0.25);
+  cursor: pointer;
+}
+
+.rpl-cam-btn.active {
+  color: #f0f2ee;
+  background: rgba(104, 115, 77, 0.35);
+  border-color: #8ea367;
+}
+
+.rpl-top-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rpl-icon-btn {
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(18, 21, 19, 0.85);
+  color: #c7ccc5;
+  border: 1px solid rgba(140, 150, 142, 0.28);
+  cursor: pointer;
+}
+
+.rpl-exit-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  font-size: 10px;
+}
+
+.rpl-cam-options {
+  align-self: center;
+  margin-top: 6px;
+  padding: 6px 12px;
+  font-size: 10px;
+  pointer-events: auto;
+}
+
+.rpl-opt-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: #dfe2dc;
+}
+
+.rpl-opt-row select {
+  background: #121513;
+  color: #eceee9;
+  border: 1px solid rgba(140, 150, 142, 0.35);
+  padding: 3px 6px;
+  font-size: 10px;
+  font-family: var(--font-mono);
+}
+
+.rpl-hint {
+  color: var(--text-dim);
+  font-size: 9px;
+}
+
+.rpl-status-pill {
+  position: fixed;
+  top: 72px;
+  left: 14px;
+  display: flex;
+  gap: 12px;
+  padding: 6px 11px;
+  font-size: 10px;
+  color: #e2e5df;
+}
+
+.rpl-status-pill span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.rpl-feed {
+  position: fixed;
+  top: 108px;
+  left: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  pointer-events: none;
+}
+
+.rpl-feed-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 8px;
+  font-size: 9px;
+  color: #eceee9;
+  background: rgba(14, 17, 15, 0.78);
+  border-left: 2px solid rgba(140, 150, 142, 0.45);
+}
+
+.rpl-feed-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+}
+
+/* Highlights Sidebar */
+.rpl-highlights {
+  position: fixed;
+  top: 72px;
+  right: 14px;
+  width: 248px;
+  max-height: calc(100vh - 205px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.rpl-highlights.closed {
+  width: auto;
+}
+
+.rpl-hl-toggle {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 10px;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: #e8eae6;
+  background: rgba(20, 24, 21, 0.9);
+  border: none;
+  border-bottom: 1px solid rgba(140, 150, 142, 0.18);
+  cursor: pointer;
+}
+
+.rpl-hl-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px;
+  overflow-y: auto;
+}
+
+.rpl-hl-empty {
+  font-size: 10px;
+  color: var(--text-dim);
+  padding: 8px 4px;
+}
+
+.rpl-hl-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 8px;
+  text-align: left;
+  background: rgba(15, 18, 16, 0.75);
+  border: 1px solid rgba(140, 150, 142, 0.16);
+  border-left: 2px solid #d4a34f;
+  cursor: pointer;
+}
+
+.rpl-hl-item:hover {
+  background: rgba(212, 163, 79, 0.12);
+}
+
+.rpl-hl-time {
+  font-size: 10px;
+  color: #e0b865;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.rpl-hl-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.rpl-hl-copy strong {
+  font-size: 10px;
+  color: #f0f2ee;
+}
+
+.rpl-hl-copy span {
+  font-size: 9px;
+  color: var(--text-secondary);
+}
+
+/* Bottom Transport + Intelligent Timeline */
+.rpl-transport {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 16px 12px 16px;
+  margin-top: auto;
+}
+
+.rpl-timeline-box {
+  position: relative;
+  height: 28px;
+  display: flex;
+  align-items: center;
+}
+
+.rpl-marker-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.rpl-marker-dot {
+  position: absolute;
+  top: 2px;
+  width: 8px;
+  height: 8px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid #0e110f;
+  transform: translateX(-50%);
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.rpl-marker-dot:hover {
+  transform: translateX(-50%) scale(1.4);
+}
+
+.rpl-progress-rail {
+  position: relative;
+  width: 100%;
+  height: 5px;
+  background: rgba(140, 150, 142, 0.25);
+  overflow: hidden;
+  border-radius: 2px;
+}
+
+.rpl-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #68734d 0%, #9ab06d 100%);
+}
+
+.rpl-scrubber {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+  z-index: 3;
+}
+
+.rpl-controls-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.rpl-ctrl-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.rpl-btn {
+  height: 30px;
+  min-width: 30px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  color: #e2e5df;
+  background: #171b18;
+  border: 1px solid rgba(140, 150, 142, 0.28);
+  cursor: pointer;
+}
+
+.rpl-btn:hover {
+  border-color: #8ea367;
+}
+
+.rpl-btn-play {
+  min-width: 40px;
+  background: rgba(104, 115, 77, 0.35);
+  border-color: #8ea367;
+  color: #f4f6f2;
+}
+
+.rpl-timecode {
+  font-size: 12px;
+  color: #a4aaa3;
+  display: flex;
+  gap: 5px;
+}
+
+.rpl-timecode strong {
+  color: #f0f2ee;
+}
+
+.rpl-speed-group {
+  display: flex;
+  gap: 4px;
+}
+
+.rpl-speed-btn {
+  padding: 4px 8px;
+  font-size: 10px;
+  color: #a4aaa3;
+  background: #141815;
+  border: 1px solid rgba(140, 150, 142, 0.24);
+  cursor: pointer;
+}
+
+.rpl-speed-btn.active {
+  color: #f0f2ee;
+  background: rgba(212, 163, 79, 0.2);
+  border-color: #d4a34f;
+}
+
+/* Replay Library Panel */
+.rpl-lib {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.rpl-lib-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.rpl-lib-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  letter-spacing: 0.12em;
+  color: #eceee9;
+}
+
+.rpl-lib-meta {
+  display: flex;
+  gap: 6px;
+  font-size: 10px;
+  color: var(--text-dim);
+}
+
+.rpl-lib-policy {
+  font-size: 10px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+
+.rpl-lib-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 460px;
+  overflow-y: auto;
+}
+
+.rpl-lib-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 13px;
+  background: #121513;
+  border: 1px solid rgba(140, 150, 142, 0.2);
+  border-left: 3px solid #6d7577;
+  flex-wrap: wrap;
+}
+
+.rpl-lib-card.is-win {
+  border-left-color: #e0b865;
+}
+
+.rpl-lib-card-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.rpl-lib-card-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.rpl-lib-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.rpl-lib-pill.win {
+  color: #e8c776;
+  background: rgba(142, 118, 52, 0.22);
+}
+
+.rpl-lib-pill.loss {
+  color: #e3827a;
+  background: rgba(158, 48, 44, 0.2);
+}
+
+.rpl-lib-id {
+  font-size: 11px;
+  color: #f0f2ee;
+}
+
+.rpl-lib-fav-tag {
+  font-size: 8px;
+  letter-spacing: 0.1em;
+  padding: 1px 5px;
+  color: #e0b865;
+  border: 1px solid rgba(224, 184, 101, 0.4);
+}
+
+.rpl-lib-card-sub {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 9px;
+  color: var(--text-dim);
+}
+
+.rpl-lib-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.rpl-lib-icon {
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #171b18;
+  color: #a4aaa3;
+  border: 1px solid rgba(140, 150, 142, 0.25);
+  cursor: pointer;
+}
+
+.rpl-lib-icon.active {
+  color: #e0b865;
+  border-color: rgba(224, 184, 101, 0.45);
+}
+
+.rpl-lib-icon.danger:hover {
+  color: #e3827a;
+  border-color: rgba(196, 84, 75, 0.5);
+}
+
+.rpl-lib-watch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 13px;
+  font-size: 10px;
+}
+
+@media (max-width: 780px) {
+  .rpl-highlights {
+    display: none;
+  }
+  .rpl-status-pill {
+    top: auto;
+    bottom: 98px;
+    left: 14px;
+  }
+}

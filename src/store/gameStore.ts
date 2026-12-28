@@ -20,6 +20,8 @@ import {
   MatchStatisticsManager,
   loadAftermathHistory,
 } from '../game/matchStatisticsManager';
+import { ReplayManager } from '../game/replay/replayManager';
+import { ReplayMetadata, ReplayRecording } from '../game/replay/replayTypes';
 import {
   AccessoryId,
   PlayerProgressionData,
@@ -43,7 +45,7 @@ import {
 
 export type PlayerStance = 'standing' | 'crouching' | 'airborne';
 export type PlayerMoveState = 'idle' | 'walking' | 'running' | 'sprinting' | 'crouching' | 'jumping';
-export type AppMode = 'title' | 'countdown' | 'playing' | 'paused' | 'inventory' | 'ended';
+export type AppMode = 'title' | 'countdown' | 'playing' | 'paused' | 'inventory' | 'ended' | 'replay';
 
 export interface MatchHudState {
   active: boolean;
@@ -193,6 +195,9 @@ const initialAftermathHistory = loadAftermathHistory();
 /** Centralized singleton match statistics manager (reset on every match start, finalized strictly once) */
 export const matchStatsManager = new MatchStatisticsManager();
 
+/** Centralized singleton Replay manager (local IndexedDB storage + playback engine) */
+export const replayManager = new ReplayManager();
+
 const INITIAL_GEAR: EquippedGearState = {
   vest: 'vest_lv1',
   helmet: 'helmet_lv1',
@@ -320,12 +325,25 @@ interface GameStoreState {
   match: MatchHudState;
   progression: PlayerProgressionData;
   lastLevelUp: number | null;
-  resultsView: 'overview' | 'aftermath';
+  resultsView: 'overview' | 'aftermath' | 'replays';
   lastAftermath: AftermathSnapshot | null;
   aftermathHistory: AftermathSnapshot[];
+  // Replay state (strictly isolated from live scoring & progression)
+  replayLibrary: ReplayMetadata[];
+  replayStorageError: string | null;
+  activeReplay: ReplayRecording | null;
+  lastCompletedReplay: ReplayRecording | null;
+  replayReturnMode: 'title' | 'ended';
+  replayInitialSeekSec: number;
   notifications: ToastNotification[];
   setMode: (mode: AppMode) => void;
-  setResultsView: (view: 'overview' | 'aftermath') => void;
+  setResultsView: (view: 'overview' | 'aftermath' | 'replays') => void;
+  refreshReplayLibrary: () => Promise<void>;
+  openReplay: (recording: ReplayRecording, returnMode: 'title' | 'ended', seekSec?: number) => void;
+  openReplayById: (replayId: string, returnMode: 'title' | 'ended', seekSec?: number) => Promise<boolean>;
+  exitReplay: () => void;
+  deleteReplayById: (replayId: string) => Promise<boolean>;
+  toggleReplayFavourite: (replayId: string) => Promise<void>;
   setGameMode: (gm: GameMode) => void;
   setLobbyTab: (tab: LobbyTab) => void;
   setPointerLocked: (locked: boolean) => void;
@@ -357,7 +375,7 @@ interface GameStoreState {
   enqueueInventoryAction: (action: InventoryActionRequest) => void;
 }
 
-export const useGameStore = create<GameStoreState>((set) => ({
+export const useGameStore = create<GameStoreState>((set, get) => ({
   mode: 'title',
   gameMode: 'battle_royale',
   lobbyTab: 'play',
@@ -371,6 +389,12 @@ export const useGameStore = create<GameStoreState>((set) => ({
   resultsView: 'overview',
   lastAftermath: initialAftermathHistory[0] ?? null,
   aftermathHistory: initialAftermathHistory,
+  replayLibrary: [],
+  replayStorageError: null,
+  activeReplay: null,
+  lastCompletedReplay: null,
+  replayReturnMode: 'title',
+  replayInitialSeekSec: 0,
   notifications: [],
   hud: {
     health: 100,
@@ -449,6 +473,65 @@ export const useGameStore = create<GameStoreState>((set) => ({
   },
   setMode: (mode) => set({ mode }),
   setResultsView: (resultsView) => set({ resultsView }),
+  refreshReplayLibrary: async () => {
+    const items = await replayManager.listReplays();
+    set({ replayLibrary: items });
+  },
+  openReplay: (recording, returnMode, seekSec = 0) => {
+    if (document.pointerLockElement) document.exitPointerLock();
+    replayManager.player.load(recording, seekSec);
+    set({
+      mode: 'replay',
+      activeReplay: recording,
+      replayReturnMode: returnMode,
+      replayInitialSeekSec: seekSec,
+    });
+  },
+  openReplayById: async (replayId, returnMode, seekSec = 0) => {
+    const rec = await replayManager.loadReplay(replayId);
+    if (!rec) {
+      set({ replayStorageError: 'Replay recording could not be loaded or is no longer available.' });
+      return false;
+    }
+    if (document.pointerLockElement) document.exitPointerLock();
+    replayManager.player.load(rec, seekSec);
+    set({
+      mode: 'replay',
+      activeReplay: rec,
+      replayReturnMode: returnMode,
+      replayInitialSeekSec: seekSec,
+      replayStorageError: null,
+    });
+    return true;
+  },
+  exitReplay: () => {
+    if (document.pointerLockElement) document.exitPointerLock();
+    replayManager.player.unload();
+    const backMode = get().replayReturnMode;
+    set({
+      mode: backMode,
+      activeReplay: null,
+    });
+  },
+  deleteReplayById: async (replayId) => {
+    const ok = await replayManager.deleteReplay(replayId);
+    if (ok) {
+      const items = await replayManager.listReplays();
+      set((s) => ({
+        replayLibrary: items,
+        lastCompletedReplay:
+          s.lastCompletedReplay?.metadata.replayId === replayId ? null : s.lastCompletedReplay,
+      }));
+    }
+    return ok;
+  },
+  toggleReplayFavourite: async (replayId) => {
+    const cur = get().replayLibrary.find((m) => m.replayId === replayId);
+    if (!cur) return;
+    await replayManager.setFavourite(replayId, !cur.favourite);
+    const items = await replayManager.listReplays();
+    set({ replayLibrary: items });
+  },
   setGameMode: (gameMode) => set({ gameMode }),
   setLobbyTab: (lobbyTab) => set({ lobbyTab }),
   setPointerLocked: (pointerLocked) => set({ pointerLocked }),
@@ -513,6 +596,7 @@ export const useGameStore = create<GameStoreState>((set) => ({
       brRuntime.resetRequested = true;
 
       // Reset & start fresh MatchStatisticsManager session
+      replayManager.recorder.abort();
       matchStatsManager.startMatch({
         mode: 'battle_royale',
         totalSurvivors: total,
@@ -522,6 +606,8 @@ export const useGameStore = create<GameStoreState>((set) => ({
       return {
         mode: 'countdown',
         resultsView: 'overview',
+        lastCompletedReplay: null,
+        replayStorageError: null,
         notifications: [],
         match: {
           active: true,
@@ -561,6 +647,57 @@ export const useGameStore = create<GameStoreState>((set) => ({
   finishMatch: (result) => {
     brRuntime.active = false;
     if (document.pointerLockElement) document.exitPointerLock();
+
+    const curCombat = get().combat;
+    const activeSlot = curCombat.slots[curCombat.activeSlot];
+    const finalFrame = {
+      elapsedSec: Math.max(brRuntime.elapsedTime, result.survivalTime),
+      player: {
+        x: playerTelemetry.x,
+        y: playerTelemetry.y,
+        z: playerTelemetry.z,
+        yaw: playerTelemetry.yaw,
+        pitch: playerTelemetry.pitch,
+        charYaw: playerTelemetry.charYaw,
+        speed: playerTelemetry.speed,
+        vy: playerTelemetry.vy,
+        grounded: playerTelemetry.grounded,
+        crouching: playerTelemetry.stance === 'crouching',
+        aiming: playerTelemetry.aiming,
+        moveState: playerTelemetry.moveState,
+        weaponId: playerTelemetry.activeWeaponId,
+        ammoInMag: activeSlot?.ammoInMag ?? 0,
+        reloading: curCombat.reloading,
+        health: playerTelemetry.health,
+        armor: playerTelemetry.armor,
+        alive: brRuntime.playerAlive,
+      },
+      bots: brRuntime.bots,
+      zone: brRuntime.zoneRuntime.state,
+      aliveCount: brRuntime.bots.reduce((acc, b) => acc + (b.alive ? 1 : 0), 0) + (brRuntime.playerAlive ? 1 : 0),
+    };
+
+    const recorded = replayManager.recorder.finalize({
+      victory: result.victory,
+      placement: result.placement,
+      kills: result.kills,
+      durationSec: result.survivalTime,
+      reason: result.reason,
+      finalFrame,
+    });
+
+    if (recorded) {
+      void replayManager.storage.saveReplay(recorded).then(async (saveRes) => {
+        const items = await replayManager.listReplays();
+        set({
+          replayLibrary: items,
+          replayStorageError: saveRes.ok
+            ? null
+            : `Replay could not be saved locally (${saveRes.error ?? 'storage unavailable'}). You can still watch this match now.`,
+        });
+      });
+    }
+
     set((state) => {
       // Idempotent finalization: runs EXACTLY ONCE per match and persists to history before showing results
       const finalized = matchStatsManager.finalizeMatch({
@@ -585,6 +722,7 @@ export const useGameStore = create<GameStoreState>((set) => ({
         resultsView: 'overview',
         lastAftermath: finalized,
         aftermathHistory: updatedHistory,
+        lastCompletedReplay: recorded,
         progression: applied.next,
         lastLevelUp: applied.leveledUp ? applied.newLevel : null,
         match: {

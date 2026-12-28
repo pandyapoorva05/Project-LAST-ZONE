@@ -526,6 +526,9 @@ export const CombatWorld: React.FC = () => {
     }
   });
 
+  const mode = useGameStore((s) => s.mode);
+  if (mode === 'replay') return null;
+
   return (
     <group name="CombatWorld">
       {lootSnapshot.map((item) => (

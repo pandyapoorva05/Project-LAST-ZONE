@@ -41,7 +41,7 @@ export const OverlayMenus: React.FC = () => {
   const startBattleRoyaleMatch = useGameStore((s) => s.startBattleRoyaleMatch);
   const countdown = useGameStore((s) => s.match.countdown);
 
-  if (mode === 'playing' || mode === 'inventory' || mode === 'ended') return null;
+  if (mode === 'playing' || mode === 'inventory' || mode === 'ended' || mode === 'replay') return null;
 
   const handleDeploy = () => {
     audioEngine.playUiClick();

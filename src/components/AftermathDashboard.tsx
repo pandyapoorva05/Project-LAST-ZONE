@@ -5,6 +5,7 @@ import {
   Award,
   Clock,
   Crosshair,
+  Film,
   Gauge,
   HeartPulse,
   Home,
@@ -229,9 +230,14 @@ function eventColor(type: MatchTimelineEvent['type']): string {
 }
 
 /** Chronological Match Performance Timeline */
-const MatchTimelineView: React.FC<{ events: MatchTimelineEvent[]; durationSec: number }> = ({
+const MatchTimelineView: React.FC<{
+  events: MatchTimelineEvent[];
+  durationSec: number;
+  onJumpToTime?: (seekSec: number) => void;
+}> = ({
   events,
   durationSec,
+  onJumpToTime,
 }) => {
   const safeSpan = Math.max(1, durationSec);
 
@@ -245,9 +251,10 @@ const MatchTimelineView: React.FC<{ events: MatchTimelineEvent[]; durationSec: n
           return (
             <span
               key={`dot_${ev.id}`}
-              className="am-tl-dot"
+              className={`am-tl-dot ${onJumpToTime ? 'clickable' : ''}`}
               style={{ left: `${pct}%`, background: eventColor(ev.type) }}
-              title={`${formatMmSs(ev.timeSec)} — ${ev.label}${ev.detail ? ` (${ev.detail})` : ''}`}
+              title={`${formatMmSs(ev.timeSec)} — ${ev.label}${ev.detail ? ` (${ev.detail})` : ''}${onJumpToTime ? ' · Click to jump in Replay' : ''}`}
+              onClick={onJumpToTime ? () => onJumpToTime(Math.max(0, ev.timeSec - 2)) : undefined}
             />
           );
         })}
@@ -260,7 +267,12 @@ const MatchTimelineView: React.FC<{ events: MatchTimelineEvent[]; durationSec: n
       {/* Scrollable chronological feed */}
       <div className="am-timeline-feed font-mono">
         {events.map((ev) => (
-          <div key={ev.id} className="am-tl-row">
+          <div
+            key={ev.id}
+            className={`am-tl-row ${onJumpToTime ? 'clickable' : ''}`}
+            onClick={onJumpToTime ? () => onJumpToTime(Math.max(0, ev.timeSec - 2)) : undefined}
+            title={onJumpToTime ? 'Jump to this moment in Replay' : undefined}
+          >
             <span className="am-tl-time">{formatMmSs(ev.timeSec)}</span>
             <span className="am-tl-marker" style={{ background: eventColor(ev.type) }} />
             <div className="am-tl-content">
@@ -277,12 +289,14 @@ const MatchTimelineView: React.FC<{ events: MatchTimelineEvent[]; durationSec: n
 export interface AftermathDashboardProps {
   snapshot: AftermathSnapshot;
   onBackOverview: () => void;
+  onOpenReplay?: (seekSec?: number) => void;
   onReturnLobby: () => void;
 }
 
 export const AftermathDashboard: React.FC<AftermathDashboardProps> = ({
   snapshot,
   onBackOverview,
+  onOpenReplay,
   onReturnLobby,
 }) => {
   const effTone = scoreTone(snapshot.gunUseEfficiencyPct);
@@ -314,6 +328,18 @@ export const AftermathDashboard: React.FC<AftermathDashboardProps> = ({
           </div>
 
           <div className="am-nav-actions">
+            {onOpenReplay && (
+              <button
+                type="button"
+                className="btn-tactical tactical-clip-sm am-nav-btn"
+                onClick={() => {
+                  audioEngine.playUiClick();
+                  onOpenReplay(0);
+                }}
+              >
+                <Film size={14} /> WATCH REPLAY
+              </button>
+            )}
             <button
               type="button"
               className="btn-tactical tactical-clip-sm am-nav-btn"
@@ -412,8 +438,15 @@ export const AftermathDashboard: React.FC<AftermathDashboardProps> = ({
           <div className="am-panel-head font-mono">
             <Activity size={13} color="#c2b294" />
             <span>MATCH PERFORMANCE TIMELINE ({snapshot.timeline.length} EVENTS)</span>
+            {onOpenReplay && (
+              <span className="gue-head-meta">CLICK ANY EVENT TO JUMP IN REPLAY</span>
+            )}
           </div>
-          <MatchTimelineView events={snapshot.timeline} durationSec={snapshot.survivalSeconds} />
+          <MatchTimelineView
+            events={snapshot.timeline}
+            durationSec={snapshot.survivalSeconds}
+            onJumpToTime={onOpenReplay}
+          />
         </section>
 
         {/* Lower Details: Detailed Stats + Points Breakdown */}
