@@ -10,6 +10,7 @@ import {
   updateOperativeAnimation,
 } from '../game/characterModel';
 import { castCombatRay } from '../game/combatEngine';
+import { WEAPON_GUE_CONFIGS } from '../game/gunEfficiencyConfig';
 import {
   EQUIPMENT_ITEMS,
   EquippedGearState,
@@ -206,6 +207,19 @@ export const PlayerController: React.FC = () => {
     muzzleFlashId: 0,
   });
 
+  // Event-driven telemetry buffer for GUE recoil compensation (O(1) memory, zero per-frame allocations)
+  const gueTelemetryRef = useRef<{
+    lastShotTimeMs: number;
+    lastShotWeaponId: WeaponId | null;
+    lastShotKickPitch: number;
+    pendingPitchDelta: number;
+  }>({
+    lastShotTimeMs: 0,
+    lastShotWeaponId: null,
+    lastShotKickPitch: 0,
+    pendingPitchDelta: 0,
+  });
+
   const invRef = useRef<{
     items: Record<StackItemId, number>;
     equipment: EquippedGearState;
@@ -357,12 +371,18 @@ export const PlayerController: React.FC = () => {
     if (targetSlot === cs.activeSlot && !cs.switching) return;
     if (cs.switching && targetSlot === cs.switchTargetSlot) return;
     cancelActiveUse('Weapon switched');
+    if (cs.reloading) {
+      const currentSlot = cs.slots[cs.activeSlot];
+      if (currentSlot) matchStatsManager.recordReloadInterrupted(currentSlot.weaponId);
+    }
     cs.reloading = false;
     cs.reloadElapsed = 0;
     cs.switching = true;
     cs.switchElapsed = 0;
     cs.switchTargetSlot = targetSlot;
     cs.switchSwappedMesh = false;
+    gueTelemetryRef.current.lastShotWeaponId = null;
+    gueTelemetryRef.current.pendingPitchDelta = 0;
     audioEngine.playUiClick();
   };
 
@@ -505,11 +525,15 @@ export const PlayerController: React.FC = () => {
         : 1.0;
       const sens = 0.0022 * settings.mouseSensitivity * cameraSensitivity * aimFactor;
       const inv = settings.invertY ? -1 : 1;
+      const pitchDelta = -dy * sens * inv;
       camStateRef.current.yaw = wrapAngle(camStateRef.current.yaw - dx * sens);
       camStateRef.current.pitch = Math.max(
         -1.15,
-        Math.min(0.88, camStateRef.current.pitch - dy * sens * inv),
+        Math.min(0.88, camStateRef.current.pitch + pitchDelta),
       );
+      if (gueTelemetryRef.current.lastShotWeaponId !== null) {
+        gueTelemetryRef.current.pendingPitchDelta += pitchDelta;
+      }
     };
 
     const onMouseMove = (e: MouseEvent) => {
@@ -680,6 +704,10 @@ export const PlayerController: React.FC = () => {
       cs.shotsFired = 0;
       cs.shotsHit = 0;
       cs.targetsEliminated = 0;
+      gueTelemetryRef.current.lastShotTimeMs = 0;
+      gueTelemetryRef.current.lastShotWeaponId = null;
+      gueTelemetryRef.current.lastShotKickPitch = 0;
+      gueTelemetryRef.current.pendingPitchDelta = 0;
       rig.equipWeapon(startPrimary);
       const ws = WEAPON_SKINS.find((s) => s.id === store.progression.equippedWeaponSkinId) ?? WEAPON_SKINS[0];
       rig.applyWeaponSkin(ws);
@@ -1041,9 +1069,15 @@ export const PlayerController: React.FC = () => {
       const avail = cs.reserveAmmo[activeWeapon.ammoType];
       if (avail <= 0) {
         audioEngine.playEmptyClick();
+        matchStatsManager.recordDryFireClick(activeSlotObj.weaponId);
         return;
       }
       cancelActiveUse('Reloading');
+      matchStatsManager.recordReloadStarted({
+        weaponId: activeSlotObj.weaponId,
+        ammoInMag: activeSlotObj.ammoInMag,
+        magSize: activeWeapon.magSize,
+      });
       cs.reloading = true;
       cs.reloadElapsed = 0;
       cs.reloadDuration = activeWeapon.reloadTime;
@@ -1091,7 +1125,25 @@ export const PlayerController: React.FC = () => {
         activeSlotObj.ammoInMag -= 1;
         cs.fireCooldown = 1 / activeWeapon.fireRate;
         cs.shotsFired += 1;
-        matchStatsManager.recordWeaponFired(activeSlotObj.weaponId);
+
+        const gt = gueTelemetryRef.current;
+        const wCfg = WEAPON_GUE_CONFIGS[activeSlotObj.weaponId];
+        const dtSincePrevShotSec = gt.lastShotTimeMs > 0 ? (nowMs - gt.lastShotTimeMs) / 1000 : Infinity;
+        const isSustainedFollowUp =
+          gt.lastShotWeaponId === activeSlotObj.weaponId &&
+          dtSincePrevShotSec <= (wCfg?.burstWindowSec ?? 0.45) &&
+          cam.recoilPitchOffset > 0.002 &&
+          gt.lastShotKickPitch > 0.0005;
+
+        matchStatsManager.recordWeaponFired(activeSlotObj.weaponId, {
+          pelletsFired: activeWeapon.pellets,
+          isSustainedFollowUp,
+          residualRecoilPitch: isSustainedFollowUp ? cam.recoilPitchOffset : undefined,
+          // Negative look pitchDelta means pulling mouse down to compensate positive upward recoil
+          manualDownPitch: isSustainedFollowUp ? -gt.pendingPitchDelta : undefined,
+          effectiveKickPitch: isSustainedFollowUp ? gt.lastShotKickPitch : undefined,
+        });
+        gt.pendingPitchDelta = 0;
 
         rig.triggerMuzzleFlash();
         rig.getMuzzleWorldPosition(tmpMuzzle);
@@ -1120,6 +1172,11 @@ export const PlayerController: React.FC = () => {
         let anyKill = false;
         let totalDmgDealt = 0;
         let lastVictimLabel: string | undefined;
+        let botPelletsHit = 0;
+        let botHitDistSum = 0;
+        let botAnyHeadshot = false;
+        let botAnyKill = false;
+        let botDmgDealt = 0;
 
         for (let pel = 0; pel < activeWeapon.pellets; pel++) {
           const sx = (Math.random() - 0.5) * 2 * baseSpread;
@@ -1167,9 +1224,12 @@ export const PlayerController: React.FC = () => {
               const bot = brRuntime.bots.find((b) => b.id === hit.botId);
               if (bot && bot.alive) {
                 anyHit = true;
+                botPelletsHit += 1;
+                botHitDistSum += hit.distance;
                 const isHead = hit.kind === 'target_head';
                 if (isHead) {
                   anyHeadshot = true;
+                  botAnyHeadshot = true;
                   brRuntime.playerHeadshots += 1;
                 }
                 const falloffStart = activeWeapon.range * 0.55;
@@ -1183,6 +1243,7 @@ export const PlayerController: React.FC = () => {
                 bot.health -= dmg - armorAbsorb;
                 bot.hitFlash = 1.0;
                 totalDmgDealt += dmg;
+                botDmgDealt += dmg;
                 brRuntime.playerDamageDealt += dmg;
 
                 if (bot.health <= 0) {
@@ -1190,6 +1251,7 @@ export const PlayerController: React.FC = () => {
                   bot.alive = false;
                   bot.deathTime = nowMs;
                   anyKill = true;
+                  botAnyKill = true;
                   lastVictimLabel = bot.callsign;
                   cs.targetsEliminated += 1;
                   brRuntime.playerKills += 1;
@@ -1247,13 +1309,18 @@ export const PlayerController: React.FC = () => {
 
         if (anyHit) {
           cs.shotsHit += 1;
-          matchStatsManager.recordShotHit({
-            weaponId: activeSlotObj.weaponId,
-            damage: totalDmgDealt,
-            headshot: anyHeadshot,
-            killed: anyKill,
-            victimLabel: lastVictimLabel,
-          });
+          if (botPelletsHit > 0) {
+            matchStatsManager.recordShotHit({
+              weaponId: activeSlotObj.weaponId,
+              damage: botDmgDealt,
+              headshot: botAnyHeadshot,
+              killed: botAnyKill,
+              victimLabel: lastVictimLabel,
+              pelletsHit: botPelletsHit,
+              engagementDistanceMeters: botHitDistSum / botPelletsHit,
+              eligibleTarget: true,
+            });
+          }
           cs.hitMarkerTimer = 0.2;
           cs.hitMarkerHeadshot = anyHeadshot;
           cs.hitMarkerKill = anyKill;
@@ -1275,6 +1342,9 @@ export const PlayerController: React.FC = () => {
         cam.recoilPitchOffset = Math.min(0.14, cam.recoilPitchOffset + kickP);
         cam.recoilYawOffset += kickY;
         cs.shotSpreadKick = Math.min(1.4, cs.shotSpreadKick + (activeWeapon.category === 'shotgun' ? 0.7 : 0.28));
+        gt.lastShotTimeMs = nowMs;
+        gt.lastShotWeaponId = activeSlotObj.weaponId;
+        gt.lastShotKickPitch = kickP;
       }
     }
 
@@ -1365,10 +1435,15 @@ export const PlayerController: React.FC = () => {
             );
           }
 
+          if (cs.reloading) {
+            matchStatsManager.recordReloadInterrupted(activeSlotObj.weaponId);
+          }
           cs.slots[targetSlot] = { weaponId: item.weaponId, ammoInMag: pickedMag };
           cs.activeSlot = targetSlot;
           cs.reloading = false;
           cs.switching = false;
+          gueTelemetryRef.current.lastShotWeaponId = null;
+          gueTelemetryRef.current.pendingPitchDelta = 0;
           rig.equipWeapon(item.weaponId);
           matchStatsManager.recordWeaponSwitched(item.weaponId);
           brRuntime.lootCollected += 1;

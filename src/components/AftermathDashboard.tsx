@@ -22,6 +22,8 @@ import {
   WeaponMatchStats,
   formatMmSs,
 } from '../game/matchStatisticsManager';
+import { getEfficiencyGrade } from '../game/gunEfficiencyConfig';
+import { GunEfficiencyPanel } from './GunEfficiencyPanel';
 
 function formatPct(val: number | null): string {
   return val === null ? 'N/A' : `${val}%`;
@@ -29,8 +31,8 @@ function formatPct(val: number | null): string {
 
 function scoreTone(val: number | null): 'strong' | 'average' | 'low' | 'na' {
   if (val === null) return 'na';
-  if (val >= 65) return 'strong';
-  if (val >= 35) return 'average';
+  if (val >= 60) return 'strong';
+  if (val >= 40) return 'average';
   return 'low';
 }
 
@@ -284,6 +286,7 @@ export const AftermathDashboard: React.FC<AftermathDashboardProps> = ({
   onReturnLobby,
 }) => {
   const effTone = scoreTone(snapshot.gunUseEfficiencyPct);
+  const effGrade = snapshot.gunUseEfficiency?.grade ?? getEfficiencyGrade(snapshot.gunUseEfficiencyPct);
 
   return (
     <div className="am-overlay">
@@ -368,17 +371,22 @@ export const AftermathDashboard: React.FC<AftermathDashboardProps> = ({
 
           <div className={`am-hero-card tone-border-${effTone}`}>
             <div className="am-hero-label font-mono">
-              <Gauge size={13} color={effTone === 'strong' ? '#9ab06d' : effTone === 'average' ? '#d4a34f' : '#a4aaa3'} />
+              <Gauge size={13} color={effGrade.color} />
               GUN USE EFFICIENCY
             </div>
             <div className={`am-hero-val font-display tone-${effTone}`}>
               {formatPct(snapshot.gunUseEfficiencyPct)}
             </div>
             <div className="am-hero-sub font-mono">
-              Accuracy: {formatPct(snapshot.shootingAccuracyPct)}
+              {effGrade.label} · ACC {formatPct(snapshot.shootingAccuracyPct)}
             </div>
           </div>
         </section>
+
+        {/* Dedicated Gun Use Efficiency (GUE) Panel */}
+        {snapshot.gunUseEfficiency && (
+          <GunEfficiencyPanel summary={snapshot.gunUseEfficiency} />
+        )}
 
         {/* Charts Row: Radar + Weapon Efficiency Bars */}
         <section className="am-charts-grid">

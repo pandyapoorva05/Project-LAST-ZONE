@@ -1,6 +1,15 @@
 import { WEAPONS } from '../data/catalog';
 import { GameMode, WeaponId } from '../types/game';
 import {
+  MatchGueSummary,
+  WeaponGueResult,
+  WeaponGueTelemetryInput,
+  evaluateMatchGue,
+  scoreEngagementDistance,
+  scoreRecoilCompensationSample,
+} from './gunEfficiency';
+import { WEAPON_GUE_CONFIGS } from './gunEfficiencyConfig';
+import {
   DEFAULT_SCORING_RULES,
   PointsBreakdownEntry,
   ScoringRulesConfig,
@@ -45,13 +54,17 @@ export interface WeaponMatchStats {
   timesEquipped: number;
   shotsFired: number;
   shotsConnected: number;
+  pelletsFired: number;
+  pelletsHit: number;
   headshots: number;
   kills: number;
   damageDealt: number;
   /** null when shotsFired === 0 (rendered as N/A) */
   accuracyPct: number | null;
-  /** null when shotsFired === 0 (rendered as N/A) */
+  /** null when shotsFired === 0 or insufficient sample (rendered as N/A) */
   efficiencyPct: number | null;
+  /** Full per-weapon Gun Use Efficiency evaluation */
+  gue?: WeaponGueResult;
 }
 
 export interface RadarPerformanceMetrics {
@@ -87,8 +100,10 @@ export interface AftermathSnapshot {
   shootingAccuracyPct: number | null;
   /** null when shotsConnected === 0 (UI shows N/A) */
   headshotRatePct: number | null;
-  /** null when shotsFired === 0 (UI shows N/A) */
+  /** null when shotsFired === 0 or insufficient samples (UI shows N/A) */
   gunUseEfficiencyPct: number | null;
+  /** Full multi-component Gun Use Efficiency report stored for replay/analytics */
+  gunUseEfficiency?: MatchGueSummary;
   distanceTravelledMeters: number;
   healingItemsUsed: number;
   healthRestored: number;
@@ -118,9 +133,21 @@ interface MutableWeaponAccumulator {
   timesEquipped: number;
   shotsFired: number;
   shotsConnected: number;
+  pelletsFired: number;
+  pelletsHit: number;
   headshots: number;
   kills: number;
   damageDealt: number;
+  engagementDistanceSum: number;
+  engagementDistanceScoreSum: number;
+  engagementDistanceCount: number;
+  recoilSampleCount: number;
+  recoilScoreSum: number;
+  totalReloads: number;
+  emptyReloads: number;
+  prematureReloads: number;
+  interruptedReloads: number;
+  dryClicks: number;
 }
 
 export function formatMmSs(seconds: number): string {
@@ -132,23 +159,6 @@ export function formatMmSs(seconds: number): string {
 
 function clamp100(v: number): number {
   return Math.max(0, Math.min(100, Math.round(v)));
-}
-
-/**
- * Deterministic Gun Use Efficiency formula (0..100, or null if 0 shots fired):
- * Combines hit accuracy (50%), headshot precision ratio (20%),
- * elimination conversion per shot connected (15%), and damage-per-shot ratio vs baseline (15%).
- */
-function computeWeaponEfficiency(acc: MutableWeaponAccumulator): number | null {
-  if (acc.shotsFired <= 0) return null;
-  const accuracy = acc.shotsConnected / acc.shotsFired;
-  const headshotRatio = acc.shotsConnected > 0 ? acc.headshots / acc.shotsConnected : 0;
-  const killConversion = acc.shotsConnected > 0 ? Math.min(1, acc.kills / Math.max(1, acc.shotsConnected / 4)) : 0;
-  const wDef = WEAPONS[acc.weaponId];
-  const expectedDmg = Math.max(1, wDef ? wDef.damage * (wDef.pellets > 1 ? 3 : 1) : 25);
-  const dmgEfficiency = Math.min(1, acc.damageDealt / (acc.shotsFired * expectedDmg));
-
-  return clamp100((accuracy * 0.5 + headshotRatio * 0.2 + killConversion * 0.15 + dmgEfficiency * 0.15) * 100);
 }
 
 export class MatchStatisticsManager {
@@ -215,9 +225,21 @@ export class MatchStatisticsManager {
         timesEquipped: 0,
         shotsFired: 0,
         shotsConnected: 0,
+        pelletsFired: 0,
+        pelletsHit: 0,
         headshots: 0,
         kills: 0,
         damageDealt: 0,
+        engagementDistanceSum: 0,
+        engagementDistanceScoreSum: 0,
+        engagementDistanceCount: 0,
+        recoilSampleCount: 0,
+        recoilScoreSum: 0,
+        totalReloads: 0,
+        emptyReloads: 0,
+        prematureReloads: 0,
+        interruptedReloads: 0,
+        dryClicks: 0,
       };
       this.weapons.set(weaponId, acc);
     }
@@ -308,16 +330,51 @@ export class MatchStatisticsManager {
     this.pushEvent('weapon_switch', 'Weapon Switch', WEAPONS[weaponId]?.name ?? weaponId);
   }
 
-  public recordWeaponFired(weaponId: WeaponId) {
+  /**
+   * Records a valid trigger pull (shot fired), optional multi-pellet count,
+   * and optional real sustained-fire recoil telemetry sample.
+   */
+  public recordWeaponFired(
+    weaponId: WeaponId,
+    opts?: {
+      pelletsFired?: number;
+      isSustainedFollowUp?: boolean;
+      residualRecoilPitch?: number;
+      manualDownPitch?: number;
+      effectiveKickPitch?: number;
+    },
+  ) {
     if (!this.isActive()) return;
+    const def = WEAPONS[weaponId];
+    const pellets = Math.max(1, Math.floor(opts?.pelletsFired ?? def?.pellets ?? 1));
     this.shotsFired += 1;
     const acc = this.getOrCreateWeapon(weaponId);
     acc.shotsFired += 1;
+    acc.pelletsFired += pellets;
+
+    if (
+      opts?.isSustainedFollowUp &&
+      opts.residualRecoilPitch !== undefined &&
+      opts.manualDownPitch !== undefined &&
+      opts.effectiveKickPitch !== undefined
+    ) {
+      const cfg = WEAPON_GUE_CONFIGS[weaponId];
+      const recScore = scoreRecoilCompensationSample({
+        residualRecoilPitch: opts.residualRecoilPitch,
+        manualDownPitch: opts.manualDownPitch,
+        effectiveKickPitch: opts.effectiveKickPitch,
+        toleranceScale: cfg?.recoilScaleTolerance ?? 1.0,
+      });
+      if (recScore !== null) {
+        acc.recoilSampleCount += 1;
+        acc.recoilScoreSum += recScore;
+      }
+    }
   }
 
   /**
    * Call ONCE per shot that connected with at least one enemy (even for multi-pellet scatter weapons),
-   * passing total connected damage for that shot.
+   * passing total connected damage, hit pellets, and optional engagement distance (meters).
    */
   public recordShotHit(params: {
     weaponId: WeaponId;
@@ -325,15 +382,36 @@ export class MatchStatisticsManager {
     headshot: boolean;
     killed: boolean;
     victimLabel?: string;
+    pelletsHit?: number;
+    engagementDistanceMeters?: number;
+    eligibleTarget?: boolean;
   }) {
     if (!this.isActive()) return;
+    // Ignore non-eligible targets (e.g. training plates) so BR GUE never gets inflated
+    if (params.eligibleTarget === false) return;
+
     const dmg = Math.max(0, Math.round(params.damage));
+    const acc = this.getOrCreateWeapon(params.weaponId);
+    const maxPellets = Math.max(1, WEAPONS[params.weaponId]?.pellets ?? 1);
+    const pelletsHit = Math.max(1, Math.min(maxPellets, Math.floor(params.pelletsHit ?? 1)));
+
     this.shotsConnected += 1;
     this.damageDealt += dmg;
 
-    const acc = this.getOrCreateWeapon(params.weaponId);
     acc.shotsConnected += 1;
+    acc.pelletsHit += pelletsHit;
     acc.damageDealt += dmg;
+
+    if (
+      params.engagementDistanceMeters !== undefined &&
+      Number.isFinite(params.engagementDistanceMeters) &&
+      params.engagementDistanceMeters >= 0
+    ) {
+      const cfg = WEAPON_GUE_CONFIGS[params.weaponId];
+      acc.engagementDistanceCount += 1;
+      acc.engagementDistanceSum += params.engagementDistanceMeters;
+      acc.engagementDistanceScoreSum += scoreEngagementDistance(params.engagementDistanceMeters, cfg);
+    }
 
     if (params.headshot) {
       this.headshotHits += 1;
@@ -352,6 +430,33 @@ export class MatchStatisticsManager {
     } else if (params.headshot) {
       this.pushEvent('headshot', 'Headshot Connected', `${WEAPONS[params.weaponId]?.code ?? params.weaponId} · -${dmg}`, dmg);
     }
+  }
+
+  /** Tracks measurable reload discipline (empty vs unnecessary high-ammo reloads) */
+  public recordReloadStarted(params: { weaponId: WeaponId; ammoInMag: number; magSize: number }) {
+    if (!this.isActive()) return;
+    const acc = this.getOrCreateWeapon(params.weaponId);
+    acc.totalReloads += 1;
+    const safeMag = Math.max(1, params.magSize);
+    if (params.ammoInMag <= 0) {
+      acc.emptyReloads += 1;
+    } else if (params.ammoInMag / safeMag >= (WEAPON_GUE_CONFIGS[params.weaponId]?.prematureReloadThreshold ?? 0.75)) {
+      acc.prematureReloads += 1;
+    }
+  }
+
+  /** Tracks reload cancelled mid-animation (e.g. swapping weapons before completion) */
+  public recordReloadInterrupted(weaponId: WeaponId) {
+    if (!this.isActive()) return;
+    const acc = this.getOrCreateWeapon(weaponId);
+    acc.interruptedReloads += 1;
+  }
+
+  /** Tracks pulling the trigger on an empty magazine with no reserve ammo */
+  public recordDryFireClick(weaponId: WeaponId) {
+    if (!this.isActive()) return;
+    const acc = this.getOrCreateWeapon(weaponId);
+    acc.dryClicks += 1;
   }
 
   public recordDamageReceived(amount: number, source: 'enemy' | 'zone') {
@@ -464,9 +569,36 @@ export class MatchStatisticsManager {
       params.reason,
     );
 
+    // Build deterministic per-weapon & match Gun Use Efficiency (GUE) report
+    const gueInputs: WeaponGueTelemetryInput[] = Array.from(this.weapons.values()).map((acc) => ({
+      weaponId: acc.weaponId,
+      shotsFired: acc.shotsFired,
+      shotsConnected: acc.shotsConnected,
+      pelletsFired: acc.pelletsFired,
+      pelletsHit: acc.pelletsHit,
+      headshotHits: acc.headshots,
+      kills: acc.kills,
+      damageDealt: acc.damageDealt,
+      engagementDistanceSum: acc.engagementDistanceSum,
+      engagementDistanceScoreSum: acc.engagementDistanceScoreSum,
+      engagementDistanceCount: acc.engagementDistanceCount,
+      recoilSampleCount: acc.recoilSampleCount,
+      recoilScoreSum: acc.recoilScoreSum,
+      totalReloads: acc.totalReloads,
+      emptyReloads: acc.emptyReloads,
+      prematureReloads: acc.prematureReloads,
+      interruptedReloads: acc.interruptedReloads,
+      dryClicks: acc.dryClicks,
+    }));
+    const gunUseEfficiency = evaluateMatchGue(gueInputs);
+    const gueByWeapon = new Map<WeaponId, WeaponGueResult>(
+      gunUseEfficiency.weapons.map((w) => [w.weaponId, w]),
+    );
+
     const weaponsUsed: WeaponMatchStats[] = Array.from(this.weapons.values())
       .map((acc) => {
         const def = WEAPONS[acc.weaponId];
+        const gue = gueByWeapon.get(acc.weaponId);
         return {
           weaponId: acc.weaponId,
           weaponName: def?.name ?? acc.weaponId,
@@ -475,11 +607,14 @@ export class MatchStatisticsManager {
           timesEquipped: acc.timesEquipped,
           shotsFired: acc.shotsFired,
           shotsConnected: acc.shotsConnected,
+          pelletsFired: acc.pelletsFired,
+          pelletsHit: acc.pelletsHit,
           headshots: acc.headshots,
           kills: acc.kills,
           damageDealt: Math.round(acc.damageDealt),
-          accuracyPct: acc.shotsFired > 0 ? clamp100((acc.shotsConnected / acc.shotsFired) * 100) : null,
-          efficiencyPct: computeWeaponEfficiency(acc),
+          accuracyPct: gue ? gue.accuracyPct : acc.shotsFired > 0 ? clamp100((acc.shotsConnected / acc.shotsFired) * 100) : null,
+          efficiencyPct: gue ? gue.overallScore : null,
+          gue,
         };
       })
       .sort((a, b) => (b.damageDealt - a.damageDealt) || (b.shotsFired - a.shotsFired));
@@ -489,20 +624,8 @@ export class MatchStatisticsManager {
     const headshotRatePct =
       this.shotsConnected > 0 ? clamp100((this.headshotHits / this.shotsConnected) * 100) : null;
 
-    // Overall Gun Use Efficiency (weighted across fired shots)
-    let gunUseEfficiencyPct: number | null = null;
-    if (this.shotsFired > 0) {
-      const aggregateAcc: MutableWeaponAccumulator = {
-        weaponId: this.lastActiveWeaponId ?? 'k14_ar',
-        timesEquipped: 1,
-        shotsFired: this.shotsFired,
-        shotsConnected: this.shotsConnected,
-        headshots: this.headshotHits,
-        kills: this.kills,
-        damageDealt: this.damageDealt,
-      };
-      gunUseEfficiencyPct = computeWeaponEfficiency(aggregateAcc);
-    }
+    // Overall Gun Use Efficiency comes strictly from usage-weighted GUE summary (null if insufficient samples)
+    const gunUseEfficiencyPct: number | null = gunUseEfficiency.overallScore;
 
     const totalZoneTime = this.timeInsideZoneSec + this.timeOutsideZoneSec;
     const zoneControlPct = totalZoneTime > 0 ? clamp100((this.timeInsideZoneSec / totalZoneTime) * 100) : null;
@@ -553,6 +676,7 @@ export class MatchStatisticsManager {
       shootingAccuracyPct,
       headshotRatePct,
       gunUseEfficiencyPct,
+      gunUseEfficiency,
       distanceTravelledMeters: Math.round(this.distanceMeters),
       healingItemsUsed: this.healingItemsUsed,
       healthRestored: this.healthRestored,

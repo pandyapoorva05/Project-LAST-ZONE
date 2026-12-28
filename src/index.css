@@ -3514,3 +3514,346 @@ input[type='range'].tactical-slider::-webkit-slider-thumb {
   color: var(--text-dim);
   border: 1px dashed rgba(140, 150, 142, 0.24);
 }
+
+
+/* ==================== GUN USE EFFICIENCY (GUE) PANEL ==================== */
+
+.gue-root {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.gue-head-meta {
+  margin-left: auto;
+  font-size: 10px;
+  color: var(--text-dim);
+}
+
+.gue-tone-strong { color: #9ab06d; }
+.gue-tone-average { color: #d4a34f; }
+.gue-tone-low { color: #c4544b; }
+.gue-tone-na { color: #8c9699; }
+
+.gue-warn-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 11px;
+  font-size: 10px;
+  color: #e0b865;
+  background: rgba(212, 163, 79, 0.1);
+  border: 1px solid rgba(212, 163, 79, 0.3);
+}
+
+.gue-overview-grid {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 16px;
+  align-items: stretch;
+}
+
+@media (max-width: 760px) {
+  .gue-overview-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.gue-gauge-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 14px;
+  background: #121513;
+  border: 1px solid rgba(140, 150, 142, 0.18);
+}
+
+.gue-gauge-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.gue-gauge-svg {
+  width: 148px;
+  height: 148px;
+}
+
+.gue-gauge-arc {
+  transition: stroke-dashoffset 0.55s ease;
+}
+
+.gue-gauge-val {
+  font-family: var(--font-display);
+  font-size: 28px;
+  font-weight: 800;
+}
+
+.gue-gauge-grade {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.12em;
+  fill: #a4aaa3;
+}
+
+.gue-grade-scale {
+  display: flex;
+  gap: 10px;
+  font-size: 9px;
+  letter-spacing: 0.06em;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.gue-summary-right {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.gue-comp-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px 14px;
+  background: #121513;
+  border: 1px solid rgba(140, 150, 142, 0.18);
+}
+
+.gue-subhead {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  color: var(--sand);
+  margin-bottom: 2px;
+}
+
+.gue-comp-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.gue-comp-row.is-excluded {
+  opacity: 0.55;
+}
+
+.gue-comp-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 46px;
+  align-items: center;
+  gap: 10px;
+  font-size: 10px;
+  color: #e2e5df;
+}
+
+.gue-comp-top strong {
+  text-align: right;
+  font-size: 11px;
+}
+
+.gue-comp-wt {
+  font-size: 9px;
+  color: var(--text-dim);
+}
+
+.gue-comp-track {
+  height: 6px;
+  background: #0b0d0c;
+  border: 1px solid rgba(140, 150, 142, 0.18);
+  overflow: hidden;
+}
+
+.gue-comp-fill {
+  height: 100%;
+  transition: width 0.4s ease;
+}
+
+.gue-comp-detail {
+  font-size: 9px;
+  color: var(--text-dim);
+}
+
+.gue-feedback-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  font-size: 10px;
+  line-height: 1.45;
+  color: #d6dad3;
+  background: rgba(142, 163, 103, 0.08);
+  border-left: 2px solid #8ea367;
+}
+
+.gue-feedback-primary {
+  font-size: 11px;
+  padding: 11px 13px;
+}
+
+.gue-section-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(140, 150, 142, 0.14);
+}
+
+.gue-compare-list {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.gue-compare-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.gue-compare-row.is-na {
+  opacity: 0.7;
+}
+
+.gue-compare-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: #e8eae6;
+  flex-wrap: wrap;
+}
+
+.gue-compare-track {
+  height: 10px;
+  background: #0e110f;
+  border: 1px solid rgba(140, 150, 142, 0.22);
+  overflow: hidden;
+}
+
+.gue-compare-fill {
+  height: 100%;
+  transition: width 0.4s ease;
+}
+
+.gue-compare-na-stripe {
+  height: 100%;
+  width: 100%;
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(109, 117, 119, 0.18),
+    rgba(109, 117, 119, 0.18) 6px,
+    transparent 6px,
+    transparent 12px
+  );
+}
+
+.gue-compare-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 9px;
+  color: var(--text-dim);
+}
+
+.gue-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 480px) {
+  .gue-cards-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.gue-weapon-card {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 14px;
+  background: #121513;
+  border: 1px solid rgba(140, 150, 142, 0.2);
+  border-top: 2px solid #6d7577;
+}
+
+.gue-weapon-card.tone-border-strong { border-top-color: #8ea367; }
+.gue-weapon-card.tone-border-average { border-top-color: #d4a34f; }
+.gue-weapon-card.tone-border-low { border-top-color: #c4544b; }
+
+.gue-wc-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.gue-wc-code {
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  color: var(--sand);
+}
+
+.gue-wc-name {
+  font-size: 18px;
+  font-weight: 700;
+  color: #f0f2ee;
+  line-height: 1.1;
+}
+
+.gue-wc-score-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 5px 10px;
+  min-width: 82px;
+  background: #171b18;
+  border: 1px solid #6d7577;
+}
+
+.gue-wc-score-box strong {
+  font-size: 16px;
+  line-height: 1.05;
+}
+
+.gue-wc-score-box span {
+  font-size: 8px;
+  letter-spacing: 0.08em;
+  color: var(--text-dim);
+}
+
+.gue-wc-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.gue-wc-stats > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 7px;
+  background: #171b18;
+  border: 1px solid rgba(140, 150, 142, 0.12);
+  font-size: 9px;
+  color: var(--text-secondary);
+}
+
+.gue-wc-stats strong {
+  color: #eceee9;
+  font-size: 10px;
+}
+
+.gue-wc-comps {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(140, 150, 142, 0.12);
+}
